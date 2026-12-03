@@ -1,6 +1,6 @@
 # Taurus status
 
-Research stage. No emulator code yet. Findings: `docs/device-probe.md` (the real phone), `docs/firmware.md`
+Research stage plus the M1 CPU core (`src/`). Findings: `docs/device-probe.md` (the real phone), `docs/firmware.md`
 (firmware layout, memory map, boot chain, interrupts). Schematics: `docs/RM-540_schematics_v1.0_2wqa_51a.pdf`
 (local only, git-ignored).
 
@@ -23,4 +23,5 @@ M5 (first LCD frame) → M6 (input).
 ## Progress
 
 - Research done: see docs.
-- M1: not started.
+- M1 (CPU core): implemented and tested, see `docs/cpu.md`. Build: `cmake -S . -B build -G Ninja && cmake --build build`;
+  tests: `ctest --test-dir build`; differential fuzzer: `.venv/bin/python tools/cpu_diff.py`.
