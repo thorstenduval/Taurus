@@ -32,7 +32,8 @@ fails it resets the chip (writes 0x20039000/+8, +4, then 0x20039880+0x14 = 2).
 
 1. Load `flash.bin` into the OneNAND model (CS0, phys 0). Unwritten space reads 0xFF.
 2. Fill the boot parameter block at 0x08003E00 (see §3).
-3. Copy the ADA **body** (partition at flash 0xA0E00, skip its 0x400 header; i.e. flash bytes 0xA1200..0xA3000) into
+3. Write the ROM info structure at 0x080003E0 (u16 0x5342 at +0x1C, u16 TOC block 5 at +0x1E) and the flash geometry
+   bytes at 0x08003E52 (11) / 0x08003E53 (6). Copy the ADA **body** (partition at flash 0xA0E00, skip its 0x400 header; i.e. flash bytes 0xA1200..0xA3000) into
    on-chip RAM. Address: anywhere that does not collide with 0x08000300.. (keys image, see below) and the stack
    (0x08003E00 down). Proposal: 0x08001000 (ADA is 0x1E00 bytes → ends 0x08002E00). ADA is position-independent.
 4. Copy the KEYS partition data to 0x08000300 (RAP3NAND looks up keys "at 0x08000300 + offset"; the exact image the
@@ -48,6 +49,56 @@ fails it resets the chip (writes 0x20039000/+8, +4, then 0x20039880+0x14 = 2).
 Fallback if ADA turns out hard: HLE ADA instead (copy RAP3NAND body to its SDRAM address, fill params, jump).
 Second fallback: HLE the loaders entirely (load MCUSW/MCUSW1, build the HW config and page tables ourselves,
 enter at 0xF0100400 with r2 = config).
+
+## 2b. ADA in detail (body offsets; ADA is position-independent)
+
+- 0x0000 entry (ARM) → Thumb 0x0048: `bl 0x430` (hardware init: clocks "Set MCU/DSP speed", SDRAM detection
+  "%cDR %d MB (%dbit) configured" / "No SDRAM found", OneNAND "MuxOneNAND (CS%d) configured", XTI "XTI enabled",
+  EM ASIC over CBUS "Gazoo/Pearl/Pearl J : v%d.%d" / "No EM ASIC" / "CBUS Busy!", BSI "BSI out of range -> power
+  off", startup reason "No valid start-up reason -> Power off", charging "Gazoo/Pearl charge", "Set Gazoo VCore")
+  → `bl 0x54` → `bl 0xA8` (load loader) → `[0x08003EF8] = 0` → `bl 0x5F4(0x10010000)` (jump to RAP3NAND).
+- 0x00A8 load loader: `bl 0x2AC` (OneNAND detect, fills 0x08003E2C.. from the chip), TOC block number = u16 at
+  0x080003E0+0x1E if u16 at 0x080003E0+0x1C == 0x5342, else from 0x080004E0+0x1E (**the boot ROM leaves these
+  structures in on-chip RAM**; we must write one: magic 0x5342, TOC block 5). Reads 1 page of the TOC block into
+  SDRAM 0x1000C000, stores the TOC pointer at [0x08003E04], searches entry "RAP3NAND" (entries 0x20 bytes:
+  u32 offset rel. to TOC block, u32 size, 12 bytes, name[12]; end = name byte 0xFF), copies from (TOC block +
+  offset) to the end of that 128 KB block into **SDRAM 0x10010000** (so RAP3NAND's 0x400 header is at 0x10010000,
+  its code at 0x10010400), then authenticates via ROM (`0x57C(0x10010000, 2)` must return 1).
+- 0x02E4 OneNAND page read (cs, page, dest): base = cs << 26; geometry from 0x08003E40+0x12 (log2 page size = 11)
+  and +0x13 (log2 pages/block = 6); device info at 0x08003E00 + cs*16 + 0x2C (size), +0x30 (mfr), +0x32 (dev id,
+  bit 3 = DDP), +0x38 (version). Sequence: write block to 0x1E200 (StartAddress1, DDP bit 15), 0x1E202 (StartAddress2),
+  page<<2 to 0x1E20E (StartAddress8), 0x0800 to 0x1E400 (StartBuffer), 0 to 0x1E482 (Interrupt), 0 to 0x1E440
+  (Command = load), poll 0x1E482 bit 15, ECC status 0x1FE00 & 0xAAAA must be 0, copy page_size/2 halfwords from
+  0x00400 (DataRAM).
+- printf at body offset 0x1908 (r0 = format). Hook it to get ADA's log.
+
+## 2c. Flash TOC (block 5, flash 0xA0000; offsets relative to 0xA0000)
+
+| Name | Flash | Size | Notes |
+|---|---|---|---|
+| SWBL | 0x000A0000 | 0xE0000 | the whole loader area |
+| ADA | 0x000A0E00 | 0x210C | |
+| R&D | 0x00040000 | 0x800 | unit data (empty in the package) |
+| KEYS | 0x000A0800 | 0x600 | |
+| PRIMAPP | 0x000A3400 | 0x58C | |
+| PASUBTOC | 0x000C0000 | 0xD440 | |
+| PAPUBKEYS | 0x000DF000 | 0x1000 | |
+| RAP3NAND | 0x000A4000 | 0x10988 | |
+| UPDAPP | 0x000E0000 | 0xA0000 | |
+| NPC / CCC / HWC | 0x00040800 / 0x40C00 / 0x41000 | 0x400 / 0x400 / 0x800 | product config (ccc_*.bin, hwc_*.bin in the package) |
+| SUSD | 0x00060000 | 0x40000 | boot flags / FOTA area ("XTOFSUSD area found", "Boot flag") |
+| DSP0 | 0x003E0000 | 0x200000 | |
+| MCUSW | 0x005E0000 | 0xB00000 | |
+| MCUSW1 | 0x010E0000 | 0xDE0000 | |
+| PPM | 0x01EE0000 | 0x8E0000 | language pack (`.ppm_b` file) |
+| GENIO_INIT | 0x01EC0000 | 0x1D7D | |
+| ISA+DYNSW | 0x027C0000 | 0x354000 | |
+| ISA-USER | 0x02CC0000 | 0x4B00000 | user file system (75 MB) |
+| PMM | 0x077C0000 | 0x500000 | permanent settings store |
+
+Flash device: 128 MB MuxOneNAND (1 Gbit), 2 KB pages, 64 pages/block, 1024 blocks. Proposed IDs:
+manufacturer 0x00EC (Samsung), device 0x0030, version from logs. Flash 0x40..0x3E0 of block 0 holds a byte-code
+"3RD" entry (offset 0x100, size 0x300): probably a boot ROM memory-init script; ignore for HLE.
 
 ## 3. Boot parameter block (0x08003E00, written by the boot ROM / ADA)
 
