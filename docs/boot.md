@@ -157,3 +157,17 @@ the UART/XTI hardware. Do the same for the kernel's printf/trace functions once 
 ADA 0x614 "XTI enable": writes 0x20050000+4 = 1, +0x10 = 0x15, +8 = 3, busy-waits, prints "XTI enabled". The
 firmware's printf (ADA 0x1908 → 0x184A(channel 0xEF, fmt, va)) most likely sends characters through XTI. Model
 0x20050000 as a console: log any data register writes as text. Until its data register is known, hook printf.
+
+## 8. ADA hardware init (body 0x430) — ADA fills the parameter block itself
+
+`memset(0x08003E00, 0, 0xBC)`; [0x08003E80] = 0x0A; 0x7C4 (?), 0x614 (XTI enable), 0x750(0), 0x1760(0x08003EA6),
+0x10B0, **[+0x7C] = 0xC02()** (startup reason, from hardware: PEARL over CBUS), 0x1750 → byte [0x08003EA9],
+0x11C6, [0x08003EAC] == 0 → 0xE00 (charging?), 0x1142, 0x112C, print "Set MCU/DSP speed: 299520 kHz/235200 kHz",
+0x1172(0, 0x12C), 0x1172(1, 0xEC) (chip-select timing?), 0x1084, **SDRAM size MB = 0x970(0)** (< 0 → "No SDRAM
+found" hang), [+0x00] = MB << 20.
+
+Consequence: the HLE boot ROM does not fill the parameter block (ADA clears it). It must provide the structure
+at 0x080003E0 (magic 0x5342, TOC block 5) and the hardware ADA probes must answer sensibly: OneNAND ID registers,
+SDRAM controller (0x14000000) + memory test on 0x10000000, CBUS to PEARL (startup reason, BSI, charger), clocks.
+Debug strategy: run, look at the unknown-I/O log and the last PCs where ADA spins, model the register or (fallback)
+hook the ADA function and return the value it should compute (e.g. 0xC02 → "power key" reason, 0x970 → 64).
