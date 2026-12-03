@@ -4,3 +4,5 @@ __pycache__/
 firmware/
 scratch/
 docs/*.pdf
+build/
+build-*/

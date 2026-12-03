@@ -14,11 +14,13 @@ Research stage. No emulator code yet. Findings: `docs/device-probe.md` (the real
   0x20100000; interrupt controller 0x40000000; boot ROM at 0 (not in the firmware: must be faked).
 - Boot: ROM → ADA → RAP3NAND (builds the HW config block) → MCUSW entry 0xF0100400.
 
-## Next
+## Plan
 
-1. HW config layout: done (docs/firmware.md). Still open: how its pointer reaches MCUSW (r0–r3 / fixed address) and the loader's MMU setup.
-2. Find the users of the ROM jump table (0xFFFF0800, inside the boot ROM) in MCUSW: what the firmware expects from the boot ROM.
-3. Minimal harness (Unicorn or a QEMU machine, decide): load MCUSW/MCUSW1, fake the HW config, enter at
-   0xF0100400, log every unmapped I/O access. That log becomes the peripheral to-do list.
-4. Name the peripheral blocks (timer, UART/XTI, DMA, LCD, NAND, clocks) from the code that touches them.
-5. DSP core: identify the architecture of DSP0.
+Design: `docs/design.md`. Hardware reference: `docs/hardware.md`. Boot path and HLE boot ROM: `docs/boot.md`.
+Milestones M1 (CPU) → M2 (machine + HLE ROM, ADA runs) → M3 (OneNAND, loaders run) → M4 (kernel runs) →
+M5 (first LCD frame) → M6 (input).
+
+## Progress
+
+- Research done: see docs.
+- M1: not started.
