@@ -138,3 +138,22 @@ Records `{u32 tag, u32 size, payload}` stacked downward from the top of SDRAM. F
 Log strings: the loaders and kernel format messages with a printf (RAP3NAND `bl 0x5900`). Hooking that function's
 address and printing the formatted string on the host gives us the firmware's own boot log even before we know
 the UART/XTI hardware. Do the same for the kernel's printf/trace functions once found.
+
+## 6. ROM gateway calls seen in ADA
+
+- Descriptors in ADA at body 0x1C44 (func 0x14), 0x1C54 (0x18), 0x1C64 (0x1D), 0x1C74 (…): 12-byte UUID
+  `ab0fbd96 af2ac271 d26264af`, u16 0, u16 func.
+- Call shapes (ADA stubs at 0x57C..0x5F2, identical copies in RAP3NAND at 0x29C8..0x2A3E):
+  - `0x57C(image, kind)`: `ROM(desc 0x14, r1 = kind, r2 = image, r3 = 0)`; **func 0x14 = authenticate image**,
+    caller wants **r0 == 1** for OK (ADA: `cmp r0, #1`).
+  - `0x58E(flag)`: `ROM(desc 0x18 or 0x1D..., r1, r2 = &out)`, returns `*out` (so the ROM writes a word there).
+  - `0x5AC(sel, a, b)`: sel 1/2/other picks a descriptor, `ROM(desc, r1 = b, r2 = a)`.
+  - `0x5DC(a, b, c)`: `ROM(desc, r1 = c, r2 = a, r3 = b)`.
+- Proposed HLE: log every call (func, r1–r3, first bytes at pointer args); func 0x14 → return 1; functions with an
+  out pointer → write 1 there and return 0; everything else → return 0. Refine from the logs.
+
+## 7. XTI trace port (debug output)
+
+ADA 0x614 "XTI enable": writes 0x20050000+4 = 1, +0x10 = 0x15, +8 = 3, busy-waits, prints "XTI enabled". The
+firmware's printf (ADA 0x1908 → 0x184A(channel 0xEF, fmt, va)) most likely sends characters through XTI. Model
+0x20050000 as a console: log any data register writes as text. Until its data register is known, hook printf.
