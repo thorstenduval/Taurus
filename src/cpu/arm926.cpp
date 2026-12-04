@@ -1,4 +1,6 @@
 // Core state: registers, banking, exceptions, run loop, hooks.
+#include <cstdlib>
+#include <cstdio>
 #include "cpu/mem_inline.h"
 
 #include <algorithm>
@@ -149,6 +151,10 @@ void Arm926::enter_exception(Exc e, u32 lr) {
     case Exc::Irq: mode = MODE_IRQ; off = 0x18; break;
     case Exc::Fiq: mode = MODE_FIQ; off = 0x1C; extra = PSR_I | PSR_F; break;
   }
+  static const bool abort_log = std::getenv("TAURUS_ABORTLOG") != nullptr;
+  if (abort_log && (e == Exc::PrefetchAbort || e == Exc::DataAbort))
+    std::printf("ABORT %s lr=%08x insn=%llu\n", e == Exc::PrefetchAbort ? "prefetch" : "data", lr,
+                static_cast<unsigned long long>(icount_));
   u32 old = cpsr_;
   switch_mode(mode);
   spsr_[bank_of(mode)] = old;

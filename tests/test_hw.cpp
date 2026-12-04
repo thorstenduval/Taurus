@@ -3,7 +3,9 @@
 
 #include "check.h"
 #include "debug/printf_fmt.h"
+#include "hw/cbus.h"
 #include "hw/intc.h"
+#include "hw/keypad.h"
 #include "hw/lcd.h"
 #include "hw/onenand.h"
 #include "machine/scheduler.h"
@@ -193,4 +195,37 @@ TEST(lcd_interface_commands_and_pixels) {
   cmd(0xDA);
   CHECK_EQ(li.read(0x20022610, 4), 0xE3u);
   CHECK(li.read(0x20022608, 4) & 8);
+}
+
+TEST(keypad_state_and_events) {
+  Keypad k;
+  int n = 0;
+  Key last = Key::Count;
+  bool lastdown = false;
+  k.on_change = [&](Key key, bool down) { ++n; last = key; lastdown = down; };
+  CHECK(k.set(Key::Ok, true));
+  CHECK(!k.set(Key::Ok, true));  // no change, no event
+  CHECK(k.down(Key::Ok));
+  CHECK_EQ(n, 1);
+  CHECK(last == Key::Ok && lastdown);
+  k.set(Key::Num5, true);
+  k.release_all();
+  CHECK_EQ(k.state(), 0u);
+  CHECK_EQ(n, 4);
+}
+
+TEST(pearl_interrupt_status_and_mask) {
+  Pearl p;
+  bool line = false;
+  p.on_irq = [&](bool l) { line = l; };
+  p.write(2, 0xFFFF);  // all masked
+  p.raise_int(0);
+  CHECK(!line);
+  CHECK_EQ(p.read(1) & 1, 1);  // pending bit visible in the status register
+  p.write(2, 0xFFFE);          // unmask bit 0
+  CHECK(line);
+  p.write(1, 1);               // write 1 acknowledges
+  CHECK(!line);
+  p.write(1, 0);  // (the stored value reads back like any register: the start-up self test relies on that)
+  CHECK_EQ(p.read(1) & 1, 0);
 }

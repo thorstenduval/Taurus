@@ -22,14 +22,30 @@ Pearl::Pearl() {
 
 u16 Pearl::read(u32 reg) {
   u16 v = get(reg);
+  if (reg == 1) v |= events_;
   if (reg == 8) v = static_cast<u16>((v & 0xF800) | adc_[(v >> 11) & 31]);  // start bit (10) self-clears: conversion done
   if (log::first_time(0xC0000000ull + reg))
     TLOG(log::Cat::hw, log::Level::Info, "PEARL: read reg %u -> 0x%04x", reg, v);
   return v;
 }
 
+void Pearl::update_line() {
+  bool l = irq_line();
+  if (l != line_) {
+    line_ = l;
+    if (on_irq) on_irq(l);
+  }
+}
+
+void Pearl::raise_int(u32 bit) {
+  events_ |= static_cast<u16>(1u << (bit & 15));
+  update_line();
+}
+
 void Pearl::write(u32 reg, u16 val) {
+  if (reg == 1) events_ &= static_cast<u16>(~val);
   regs_[reg] = val;
+  if (reg == 1 || reg == 2) update_line();
   if (log::first_time(0xC1000000ull + reg))
     TLOG(log::Cat::hw, log::Level::Info, "PEARL: write reg %u = 0x%04x", reg, val);
 }

@@ -121,3 +121,13 @@ TAURUS_INTSUM, TAURUS_INTLOG, TAURUS_SEMLOG.
 - Done: I2C master model; MTC and ISA init phases complete for all objects incl. UI (0x14); IRQ 0xCD enabled. Tests pass.
 - Not done: idle/home screen never drawn (last screen [screenshot, not in repo]: white). Keypad model and SDL key mapping not added (no UI to drive yet). Window pacing not added.
 - Next blocker: task 0x2c (energy/ADC polling of Pearl over CBUS) never settles, keeping host CPU at 100%; find the Pearl value that ends it. After that, find what the UI task 0x2e waits for (modem 0x7C replies, SIM, power key state). Details in docs/kernel.md.
+
+## Session 4 (2026-12-05): pacing, input, and what the boot is waiting for
+- Done: real-time paced SDL window (`--run-seconds`, `--no-throttle`, tested 12 s run: guest time == wall time, idle CPU low), key
+  mapping + `--press` scripting, `Keypad` model (IRQ 0xCD, power key via PEARL interrupt status -> IRQ 0xD5; driver side unverified),
+  PEARL interrupt status/mask, debug env vars (TAURUS_ABORTLOG/F3LOG/STATS). Tests pass (102).
+- Finding: the energy task is a periodic 73 ms measurement, not a stall; the guest idles. Task ids are name-table index + 4
+  (UI_TASK = 0x18, FILE_TASK = 0x2e). MTC reaches its "normal" state broadcast (5.9 s) and clears the LCD to white (task 0x2a); the S40
+  UI tasks (0x13..0x20) run their MCUSW1 start-up and then never send an ISI message. No idle screen yet ([screenshot, not in repo]: white).
+- Next blocker: whatever starts the Series 40 UI. Candidates: replies from device 0x7C to the MTC requests (res 0x15 msg 0x7A/0x7C) and the
+  0x6F41 message for object 0x42; file-system/PMM state (FILE_TASK). See docs/kernel.md "Session 4".

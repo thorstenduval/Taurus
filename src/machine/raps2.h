@@ -8,6 +8,7 @@
 #include "cpu/arm926.h"
 #include "hw/cbus.h"
 #include "hw/intc.h"
+#include "hw/keypad.h"
 #include "hw/lcd.h"
 #include "hw/onenand.h"
 #include "hw/unknown.h"
@@ -33,6 +34,7 @@ class Raps2 {
   Pearl pearl;   // companion ASIC, reached through the CBUS controller
   CbusController cbus{pearl};
   Intc intc;     // 0x40000000
+  Keypad keypad;  // host-side key state (see hw/keypad.h)
   Lcd lcd;       // main display framebuffer
   LcdInterface lcd_if{lcd};  // register interface at 0x20022600
   const MachineConfig config;
@@ -44,6 +46,10 @@ class Raps2 {
 
   // Runs up to max_insns instructions (0 = unlimited) or until a fatal error / stop request / WFI deadlock.
   Stop run(u64 max_insns);
+  // Real-time pacing support: run() returns MaxInsns once now() reaches this cycle (0 = no limit); while the CPU is
+  // idle (WFI) time is only fast-forwarded up to the limit, so the caller can sleep instead of spinning.
+  void set_cycle_limit(u64 c) { cycle_limit_ = c; }
+  static constexpr u64 kCpuHz = 299520000ull;  // MCU clock: 1 cycle per instruction, 299.52 MHz
   void request_stop() { stop_requested_ = true; cpu.request_stop(); }
   void fatal(const std::string& msg);
   bool is_fatal() const { return fatal_; }
@@ -98,7 +104,7 @@ class Raps2 {
   UnknownDevice* add_stub(const char* name, u32 base, u32 size);
 
   std::vector<std::unique_ptr<UnknownDevice>> stubs_;
-  u64 idle_skip_ = 0;
+  u64 idle_skip_ = 0, cycle_limit_ = 0;
   bool fatal_ = false, stop_requested_ = false;
   std::string fatal_msg_;
 };

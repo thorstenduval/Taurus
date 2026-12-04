@@ -146,3 +146,56 @@ Result: frame 1 white (panel clear), frame 2 = NOKIA logo ([screenshot, not in r
 - Task 0x2c (energy/ADC) polls Pearl ADC channels over CBUS forever (calls from 0xF06027A9/0xF06027FB, semaphore spin at 0xF05EB640). It ping-pongs with task 0x49 so the CPU never idles; host CPU stays at 100%. Mitigations so far: 0xF0310BC2 (microsecond busy delay) skips time instead of spinning, MCU-DSP semaphores answer immediately, Pearl reg 8 start bit self-clears, ADC channel 3 preset. The loop still does not exit: the exit condition (a Pearl ADC/charger value the filter at 0xF01D8D4A/0xF01D8D9C accepts) is unknown.
 - Debug env vars: TAURUS_STRACE, TAURUS_ISI, TAURUS_OSMSG, TAURUS_TASKS, TAURUS_TASKPC=hex, TAURUS_TRACETASK=hex|seq, TAURUS_TRACEFROM=insn, TAURUS_CBUSSTAT.
 - Last screen: [screenshot, not in repo] (white panel after the logo; nothing drawn after frame 4).
+
+## Session 4: what the "stuck" state really is (agent log, 2026-12-05)
+
+**The energy task is not the blocker, and the guest does idle.** Task 0x2c (ENERGY_TASK) wakes about every 73 ms of emulated
+time (~22 M cycles), runs ~28 K instructions (ADC channels 3 and 8 through Pearl reg 8, ring-buffer min/max filter
+0xF01D8D4A/0xF01D8D9C, state machine message handler 0xF01E2B90) and sleeps again; task 0x49 (OS_IDLE_TASK, WFI at
+0xF0705C20) runs in between and the emulator fast-forwards to the next event. The "100 % host CPU" was only the unpaced run
+loop. 100 M instructions are ~190 s of emulated time. Nothing in the filter/ADC code waits for a particular value.
+
+**Task ids.** Task id = index in the name table 0xF0810CEC + 4 (checked: ENERGY_TASK idx 40 -> 0x2c, OS_IDLE idx 69 -> 0x49,
+UI_TASK idx 20 -> 0x18, FILE_TASK idx 42 -> 0x2e, ACCESSORY_TASK idx 29 -> 0x21, MONITOR idx 49 -> 0x35). The earlier note
+"object 0x14 (UI) = task 0x2e" is wrong: task 0x2e is FILE_TASK, and task 0x18 (UI_TASK) hosts only ISA object 0x62, which
+subscribes to resource 0x17 / msg 0x21 (battery/energy indication from task 0x2c). The Series 40 application tasks are
+0x13..0x20 (JAVA, JAVA_PAINTER, RB_WAE1, RB_TIMER1, PND, UI, APPL_PROT, ... ADL); they run their MCUSW1 (0xF3......) start-up code
+once (~14..17 M insns) and then block. MCUSW1 maps to VA = 0xF3000400 + file offset of 010e0000_MCUSW1.bin.
+
+**ISA object tables.** Task descriptors: pointer table at 0xD9C3F350 (index = task id) -> ROM descriptor: +4 = table of
+objects (RAM, 16 bytes each: ctx, subscription list, handler, object id at +0xC), +0x14 (low half) = entry count. A
+subscription list is a list of pointers to arrays `0xFFFF, (resource<<8|msgid)..., 0`. Dispatcher: 0xF03ACC86. Examples:
+MTC/power object 0x42 (task 0x2a, handler 0xF05DA829) subscribes to 0xDC01 (device alive, handled at 0xF05DA228) and 0x6F41
+(-> 0xF05DA370, never received so far, sender unknown). The F3 side has an ISI resource dispatcher at 0xF31A589A (table
+0xD961D550).
+
+**Time line of the start-up (cycles @ 299.52 MHz).** 0.85 s: first ISA phase round (0x80..0x83) for objects 0x0d,0x07,0x09,
+0x08,0x23,0x18,0x06; 5.87 s: phase 0x84 (after a 4.9 s wait for object 0x0d's ack 0x83, the HLE'd modem time-out) and a second
+group (0x0a,0x15,0x05,0x06,0x0e,0x04,0x14(FILE)); 5.9 s: MTC (0x42) sends `c2 00 04` then `c0 08 04` (state change) to objects
+0x0a,0x0c,0x05,0x08,0x09,0x07,0x06 and, 1 M cycles later, to five subscriber tasks (0x34,0x2d,0x3e,0x32,0x29); at 5.96 s
+(LCD frame 4) task 0x2a clears the display to white via the LCD driver (PC 0xF02F9A44; this is the white frame, it is the MTC,
+not the UI). After 8.3 s the last OS messages are accessory-task (0x21) notifications (resource 0x1C) to objects 0x08/0x0c; from
+then on only the periodic energy/accessory traffic remains. Requests to device 0x7C (resources 0xE6, 0xF2, 0xF3, 0x15 msg
+0x7A/0x7C from the MTC) are never answered; the UI tasks have not sent a single ISI message yet.
+
+**Conclusion so far.** The kernel/MTC start-up is complete (MTC "normal" state broadcast), but the Series 40 UI application
+never starts to talk, so it is waiting for something the modem side (device 0x7C: MTC/NETWORK/SIM/SECURITY servers) or the
+file system (FILE_TASK; PMM/ user area of the flash is empty) would deliver. Press of the power key / OK at 7..8 s changes
+nothing. Candidates, in order: (1) PN_MTC reply from 0x7C to the 0x15/0x7A request and message 0x6F41 for object 0x42;
+(2) file-system mount/format state (task 0x2e spends ~1 M insns in a strcmp loop at 0xF01043B8 at 25.3..26.1 M insns);
+(3) PMM items (product profile), see "Boot to the first picture" item 4.
+
+**Input model (unverified).** `src/hw/keypad.h` (state word, one bit per `Key`), wired in `Raps2`: every change raises GPIO IRQ 0xCD
+(its ISR 0xF0244BDF reads the secondary mux status bit 25 at 0x20038228; no register view exists yet) and the power key also sets
+bit 0 of the PEARL interrupt status (reg 1; mask = reg 2; write 1 acks) which raises IRQ 0xD5 (kernel mux 0xF03109FA: reads
+PEARL regs 1/2 and 0x21/0x23 through the "pin" reader 0xF0310966 = CBUS read 0xF06027D0; bit -> handler table 0xF081C8E8). The
+matrix scan itself (Keyboard server "input_devices", 0xF01F1F84 region; self tests ST_KEYBOARD_STUCK_TEST/ST_PWR_KEY_TEST) is not
+decoded: decode it when the UI is alive and the key IRQ shows up as enabled.
+
+**Host side.** `--run-seconds N`, `--no-throttle`, `--press NAME@SEC[+HOLD]` (scripted key presses by guest time, also headless),
+SDL keys: arrows, Enter/Space = OK, F1/Q = left soft, F2/W = right soft, F3/E = call, F4/R/Esc = end, Backspace = clear,
+digits (also keypad), `-`/KP* = *, `=`/KP/ = #, F12/Home/P = power. The window loop paces the guest to real time
+(`Raps2::set_cycle_limit`: the idle CPU fast-forwards only up to the horizon, the front end sleeps 2 ms when ahead), max 50 ms
+catch-up per iteration. Idle host CPU is low (the boot itself runs ~4-5 M insn/s). New debug env vars: TAURUS_ABORTLOG (prefetch/data
+aborts with LR; shows MCUSW1 demand paging), TAURUS_F3LOG (which task executes 0xF3...... code), TAURUS_STATS (window: wall/guest time),
+LCDDUMP lines now print task id and PC of the frame completion.

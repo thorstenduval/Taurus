@@ -1,5 +1,7 @@
 // taurus: headless front end.
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +18,7 @@
 namespace taurus { void cbus_dump_stats(); }
 
 namespace {
+using taurus::u64;
 taurus::Raps2* g_machine = nullptr;
 std::atomic<bool> g_sigint{false};
 void on_sigint(int) {
@@ -30,6 +33,10 @@ void usage() {
                "  --probe: print r0-r3, sp, lr every time ADDR is reached (debug aid, max 200 hits each)\n"
                "  --hw-verbose NAME: log every access of stub devices whose name contains NAME (not only the first)\n"
                "  --break: stop when ADDR is reached; --dump: hex dump guest memory when the run stops\n"
+               "  --run-seconds N: window mode: quit after N seconds of wall-clock time\n"
+               "  --no-throttle: window mode: run as fast as possible instead of real time (299.52 MHz guest clock)\n"
+               "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash,clear)\n"
+               "      at guest time SEC for HOLD seconds (default 0.3); may be repeated; works with and without a window\n"
                "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
                "  --headless: never open a window (default: a window opens when no --max-insns / --lcd-ppm is given)\n"
                "  --window: show the display in an SDL window (if built with SDL2); runs until closed or --max-insns\n"
@@ -41,7 +48,10 @@ int main(int argc, char** argv) {
   std::string flash, flash_save, logs = "hw,boot";
   unsigned sdram_mb = 64;
   unsigned long long max_insns = 0;
-  bool trace_pc = false, window = false, headless = false;
+  bool trace_pc = false, window = false, headless = false, no_throttle = false;
+  double run_seconds = 0;  // window mode: close after this much wall-clock time (0 = until closed)
+  struct Press { std::string key; double at, hold; };
+  std::vector<Press> presses;  // --press NAME@SECONDS[+HOLD]: scripted key presses at guest time
   std::string lcd_ppm;
   std::vector<std::string> peeks;
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
@@ -62,6 +72,15 @@ int main(int argc, char** argv) {
     else if (a == "--lcd-ppm") lcd_ppm = need("--lcd-ppm");
     else if (a == "--window") window = true;
     else if (a == "--headless") headless = true;
+    else if (a == "--no-throttle") no_throttle = true;
+    else if (a == "--run-seconds") run_seconds = std::strtod(need("--run-seconds"), nullptr);
+    else if (a == "--press") {
+      std::string v = need("--press");
+      size_t at = v.find('@'), plus = v.find('+');
+      Press p{v.substr(0, at), at == std::string::npos ? 0.0 : std::strtod(v.c_str() + at + 1, nullptr), 0.3};
+      if (plus != std::string::npos) p.hold = std::strtod(v.c_str() + plus + 1, nullptr);
+      presses.push_back(p);
+    }
     else if (a == "--peek") peeks.push_back(need("--peek"));
     else if (a == "--probe") probes.push_back(std::strtoul(need("--probe"), nullptr, 16));
     else if (a == "--break") { break_addr = std::strtoul(need("--break"), nullptr, 16); have_break = true; }
@@ -139,35 +158,136 @@ int main(int argc, char** argv) {
 
   std::printf("taurus: starting at pc=0x%08x, sdram %u MB\n", m.cpu.pc(), sdram_mb);
   taurus::Raps2::Stop why = taurus::Raps2::Stop::MaxInsns;
+  // Scripted key presses (--press), driven by guest time.
+  auto key_from_name = [](const std::string& n, taurus::Key* k) {
+    static const struct { const char* name; taurus::Key key; } tab[] = {
+        {"power", taurus::Key::Power}, {"softleft", taurus::Key::SoftLeft}, {"softright", taurus::Key::SoftRight},
+        {"call", taurus::Key::Call}, {"end", taurus::Key::End}, {"up", taurus::Key::Up}, {"down", taurus::Key::Down},
+        {"left", taurus::Key::Left}, {"right", taurus::Key::Right}, {"ok", taurus::Key::Ok}, {"clear", taurus::Key::Clear},
+        {"star", taurus::Key::Star}, {"hash", taurus::Key::Hash}, {"0", taurus::Key::Num0}, {"1", taurus::Key::Num1},
+        {"2", taurus::Key::Num2}, {"3", taurus::Key::Num3}, {"4", taurus::Key::Num4}, {"5", taurus::Key::Num5},
+        {"6", taurus::Key::Num6}, {"7", taurus::Key::Num7}, {"8", taurus::Key::Num8}, {"9", taurus::Key::Num9}};
+    for (auto& e : tab)
+      if (n == e.name) { *k = e.key; return true; }
+    return false;
+  };
+  struct Ev { double t; taurus::Key key; bool down; };
+  std::vector<Ev> script;
+  for (const Press& p : presses) {
+    taurus::Key k;
+    if (!key_from_name(p.key, &k)) { std::fprintf(stderr, "unknown key '%s' in --press\n", p.key.c_str()); return 2; }
+    script.push_back({p.at, k, true});
+    script.push_back({p.at + p.hold, k, false});
+  }
+  std::sort(script.begin(), script.end(), [](const Ev& a, const Ev& b) { return a.t < b.t; });
+  size_t script_pos = 0;
+  auto guest_seconds = [&m] { return static_cast<double>(m.now()) / static_cast<double>(taurus::Raps2::kCpuHz); };
+  auto run_script = [&] {  // apply every scripted key event that is due
+    while (script_pos < script.size() && script[script_pos].t <= guest_seconds()) {
+      m.keypad.set(script[script_pos].key, script[script_pos].down);
+      ++script_pos;
+    }
+  };
+  // Runs `n` instructions (0 = unlimited) in slices when a key script is active so that presses happen on time.
+  auto run_plain = [&](unsigned long long n) {
+    if (script.empty()) return m.run(n);
+    unsigned long long done = 0;
+    taurus::Raps2::Stop st = taurus::Raps2::Stop::MaxInsns;
+    while (!n || done < n) {
+      run_script();
+      unsigned long long sl = 1000000;
+      if (n && done + sl > n) sl = n - done;
+      st = m.run(sl);
+      done += sl;
+      if (st != taurus::Raps2::Stop::MaxInsns) break;
+    }
+    return st;
+  };
 #ifdef TAURUS_SDL
   if (window) {
     if (SDL_Init(SDL_INIT_VIDEO) != 0) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     const int scale = 2;
     SDL_Window* win = SDL_CreateWindow("Taurus - Nokia X3-00", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        taurus::Lcd::kWidth * scale, taurus::Lcd::kHeight * scale, 0);
-    SDL_Renderer* ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : nullptr;
+    SDL_Renderer* ren = win ? SDL_CreateRenderer(win, -1, 0) : nullptr;
     SDL_Texture* tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                                taurus::Lcd::kWidth, taurus::Lcd::kHeight) : nullptr;
     if (!tex) { std::fprintf(stderr, "SDL window: %s\n", SDL_GetError()); return 1; }
-    unsigned long long done = 0;
-    bool quit = false;
+    // Host keys -> phone keys. Letters are alternatives for keyboards without function keys.
+    auto map_key = [](SDL_Scancode sc, taurus::Key* k) {
+      switch (sc) {
+        case SDL_SCANCODE_UP: *k = taurus::Key::Up; return true;
+        case SDL_SCANCODE_DOWN: *k = taurus::Key::Down; return true;
+        case SDL_SCANCODE_LEFT: *k = taurus::Key::Left; return true;
+        case SDL_SCANCODE_RIGHT: *k = taurus::Key::Right; return true;
+        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: *k = taurus::Key::Ok; return true;
+        case SDL_SCANCODE_F1: case SDL_SCANCODE_Q: *k = taurus::Key::SoftLeft; return true;
+        case SDL_SCANCODE_F2: case SDL_SCANCODE_W: *k = taurus::Key::SoftRight; return true;
+        case SDL_SCANCODE_F3: case SDL_SCANCODE_E: *k = taurus::Key::Call; return true;
+        case SDL_SCANCODE_F4: case SDL_SCANCODE_R: case SDL_SCANCODE_ESCAPE: *k = taurus::Key::End; return true;
+        case SDL_SCANCODE_BACKSPACE: case SDL_SCANCODE_DELETE: *k = taurus::Key::Clear; return true;
+        case SDL_SCANCODE_F12: case SDL_SCANCODE_HOME: case SDL_SCANCODE_P: *k = taurus::Key::Power; return true;
+        case SDL_SCANCODE_KP_MULTIPLY: case SDL_SCANCODE_MINUS: case SDL_SCANCODE_KP_MINUS: *k = taurus::Key::Star; return true;
+        case SDL_SCANCODE_KP_DIVIDE: case SDL_SCANCODE_EQUALS: case SDL_SCANCODE_KP_PLUS: *k = taurus::Key::Hash; return true;
+        case SDL_SCANCODE_0: case SDL_SCANCODE_KP_0: *k = taurus::Key::Num0; return true;
+        default: break;
+      }
+      if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) { *k = static_cast<taurus::Key>(static_cast<int>(taurus::Key::Num1) + (sc - SDL_SCANCODE_1)); return true; }
+      if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9) { *k = static_cast<taurus::Key>(static_cast<int>(taurus::Key::Num1) + (sc - SDL_SCANCODE_KP_1)); return true; }
+      return false;
+    };
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point t_start = Clock::now();
+    auto wall = [&] { return std::chrono::duration<double>(Clock::now() - t_start).count(); };
+    const u64 start_cycles = m.now();
+    unsigned long long insns_before = m.cpu.instr_count();
+    double last_present = -1, last_stats = 0;
+    bool quit = false, stopped_msg = false;
     while (!quit) {
       SDL_Event ev;
-      while (SDL_PollEvent(&ev))
+      while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT) quit = true;
-      unsigned long long slice = 2000000;  // ~1/150 s of guest time per frame; present at the host refresh rate
-      if (max_insns && done + slice > max_insns) slice = max_insns - done;
-      if (slice == 0) break;
-      why = m.run(slice);
-      done += slice;
-      SDL_UpdateTexture(tex, nullptr, m.lcd.pixels(), taurus::Lcd::kWidth * 4);
-      SDL_RenderClear(ren);
-      SDL_RenderCopy(ren, tex, nullptr, nullptr);
-      SDL_RenderPresent(ren);
-      if (why != taurus::Raps2::Stop::MaxInsns) break;  // fatal / idle / spin: leave the last frame up for a moment
+        else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
+          taurus::Key k;
+          if (map_key(ev.key.keysym.scancode, &k)) m.keypad.set(k, ev.type == SDL_KEYDOWN);
+        }
+      }
+      double w = wall();
+      if (run_seconds > 0 && w >= run_seconds) break;
+      if (max_insns && m.cpu.instr_count() - insns_before >= max_insns) break;
+      if (why == taurus::Raps2::Stop::MaxInsns) {
+        run_script();
+        // Real time: the guest may be at most `w` seconds old (with a cap of 50 ms of catch-up work per iteration so that
+        // input and drawing stay responsive when the host is too slow).
+        u64 target = no_throttle ? m.now() + 20000000ull
+                                 : start_cycles + static_cast<u64>(w * static_cast<double>(taurus::Raps2::kCpuHz));
+        if (target > m.now() + taurus::Raps2::kCpuHz / 20) target = m.now() + taurus::Raps2::kCpuHz / 20;
+        if (target > m.now()) {
+          m.set_cycle_limit(target);
+          why = m.run(max_insns ? max_insns - (m.cpu.instr_count() - insns_before) : 0);
+          m.set_cycle_limit(0);
+        }
+      }
+      if (why != taurus::Raps2::Stop::MaxInsns && !stopped_msg) {  // guest stopped (panic/idle forever): keep the last frame up
+        std::fprintf(stderr, "guest stopped (%s); close the window to exit\n", why == taurus::Raps2::Stop::Fatal ? m.fatal_message().c_str() : "idle/spin");
+        stopped_msg = true;
+      }
+      if (w - last_present >= 1.0 / 60 || last_present < 0) {
+        SDL_UpdateTexture(tex, nullptr, m.lcd.pixels(), taurus::Lcd::kWidth * 4);
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, tex, nullptr, nullptr);
+        SDL_RenderPresent(ren);
+        last_present = w;
+      }
+      if (std::getenv("TAURUS_STATS") && w - last_stats >= 2.0) {
+        std::fprintf(stderr, "wall %.1fs guest %.2fs insns %llu\n", w, guest_seconds(), static_cast<unsigned long long>(m.cpu.instr_count()));
+        last_stats = w;
+      }
+      // Ahead of real time (guest idle, or unthrottled off): sleep instead of spinning.
+      if (!no_throttle && m.now() >= start_cycles + static_cast<u64>(wall() * static_cast<double>(taurus::Raps2::kCpuHz)) || why != taurus::Raps2::Stop::MaxInsns)
+        SDL_Delay(2);
     }
-    if (why != taurus::Raps2::Stop::MaxInsns && !quit) {  // the guest stopped (panic/idle): keep the last frame up until closed
-      std::fprintf(stderr, "guest stopped; close the window to exit\n");
+    if (why != taurus::Raps2::Stop::MaxInsns && !quit && run_seconds <= 0) {
       while (!quit) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev))
@@ -175,12 +295,13 @@ int main(int argc, char** argv) {
         SDL_Delay(50);
       }
     }
+    if (why == taurus::Raps2::Stop::MaxInsns || quit) why = taurus::Raps2::Stop::MaxInsns;
     SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
   } else
 #endif
   {
     if (window) std::fprintf(stderr, "built without SDL2: --window ignored\n");
-    why = m.run(max_insns);
+    why = run_plain(max_insns);
   }
   if (!lcd_ppm.empty() && m.lcd.save_ppm(lcd_ppm)) std::printf("display saved to %s\n", lcd_ppm.c_str());
   if (std::getenv("TAURUS_INTSUM")) {

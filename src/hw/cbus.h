@@ -6,6 +6,7 @@
 //   +0x1C write command: (sel << 6) | reg                +0x20 data (write: value to send; read: result)
 //   +0x2C clock divider
 // ADA addresses PEARL registers by a 6 bit number: reg = N & 0x1F with sel = 1 for N < 32, sel = 2 otherwise.
+#include <functional>
 #include <map>
 
 #include "hw/unknown.h"
@@ -21,6 +22,12 @@ class Pearl {
   void set_adc(u32 channel, u16 value) { adc_[channel & 31] = value & 0x3FF; }
   void write(u32 reg, u16 val);
   void set(u32 reg, u16 val) { regs_[reg] = val; }
+  // Interrupt side: bit n of reg 1 (status) is set by raise_int(n); reads of reg 1 return it ORed into the stored
+  // value; writing a 1 to a bit acknowledges it. The line is asserted while an unmasked (reg 2 = mask, 1 = masked)
+  // event bit is pending; `on_irq` is called when the line level changes.
+  void raise_int(u32 bit);
+  bool irq_line() const { return (events_ & ~get(2)) != 0; }
+  std::function<void(bool)> on_irq;
   u16 get(u32 reg) const {
     auto it = regs_.find(reg);
     return it == regs_.end() ? 0 : it->second;
@@ -29,6 +36,9 @@ class Pearl {
  private:
   std::map<u32, u16> regs_;
   u16 adc_[32] = {};
+  u16 events_ = 0;
+  bool line_ = false;
+  void update_line();
 };
 
 class CbusController : public UnknownDevice {

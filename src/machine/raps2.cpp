@@ -22,13 +22,24 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
     std::fflush(stdout);
   };
   build_memory_map();
+  // Input: a key change raises the GPIO interrupt (0xCD); the power key also raises PEARL interrupt bit 0, which the
+  // PEARL model forwards to the secondary interrupt mux (IRQ 0xD5) unless masked.
+  keypad.on_change = [this](Key k, bool) {
+    intc.raise(0xCD);
+    if (k == Key::Power) pearl.raise_int(0);
+  };
+  pearl.on_irq = [this](bool line) {
+    if (line) intc.raise(0xD5);
+  };
   if (const char* e = std::getenv("TAURUS_LCDDUMP")) {  // prefix: save every completed frame as PREFIX_<n>.ppm
     std::string prefix = e;
     lcd.on_frame = [this, prefix] {
       std::string f = prefix + "_" + std::to_string(lcd.frames()) + ".ppm";
       lcd.save_ppm(f);
-      std::printf("LCD frame %llu saved to %s at cycle %llu\n", static_cast<unsigned long long>(lcd.frames()), f.c_str(),
-                  static_cast<unsigned long long>(now()));
+      u8 t = 0xFF;
+      read_guest(0xD9C332A6, &t, 1);
+      std::printf("LCD frame %llu saved to %s at cycle %llu task=%02x pc=%08x\n", static_cast<unsigned long long>(lcd.frames()), f.c_str(),
+                  static_cast<unsigned long long>(now()), t, cpu.pc());
     };
   }
   task_sampling_ = std::getenv("TAURUS_TASKS") != nullptr;
@@ -298,9 +309,11 @@ Raps2::Stop Raps2::run(u64 max_insns) {
   u64 executed = 0;
   while (!fatal_ && !stop_requested_) {
     if (max_insns && executed >= max_insns) return Stop::MaxInsns;
+    if (cycle_limit_ && now() >= cycle_limit_) return Stop::MaxInsns;
     sched.advance_to(now());
     u64 budget = max_insns ? std::min<u64>(max_insns - executed, 4096) : 4096;
     u64 next = sched.next_time();
+    if (cycle_limit_) budget = std::min<u64>(budget, cycle_limit_ - now());
     if (next != ~0ull) budget = std::min<u64>(budget, std::max<u64>(1, next > now() ? next - now() : 1));
     if (trace_task_ >= 0 && cpu.instr_count() >= trace_from_) {  // debug: single-step, print PCs of one task
       budget = 1;
@@ -322,7 +335,23 @@ Raps2::Stop Raps2::run(u64 max_insns) {
       std::printf("PC %08x %s %08x\n", pc, cpu.thumb() ? "T" : "A",
                   cpu.thumb() ? bus.read16(pc) : bus.read32(pc));
     }
+    static const bool f3log = std::getenv("TAURUS_F3LOG") != nullptr;
+    if (f3log) budget = std::min<u64>(budget, 32);
     int n = cpu.run(static_cast<int>(budget));
+    if (f3log) {  // debug: which tasks execute MCUSW1 (0xF3......) code, and when
+      static u64 last_print[256] = {};
+      auto h = cpu.pc_history();
+      for (u32 pc : h)
+        if (pc >= 0xF3000000u && pc < 0xF4000000u) {
+          u8 t = 0xFF;
+          read_guest(0xD9C332A6, &t, 1);
+          if (cpu.instr_count() - last_print[t] > 500000 || !last_print[t]) {
+            std::printf("F3 task=%02x insn=%llu pc=%08x\n", t, static_cast<unsigned long long>(cpu.instr_count()), pc);
+            last_print[t] = cpu.instr_count();
+          }
+          break;
+        }
+    }
     if (sample_lo_ && cpu.instr_count() >= sample_lo_ && cpu.instr_count() <= sample_hi_)
       std::printf("SAMPLE %08x\n", cpu.pc());
     executed += static_cast<u64>(n);
@@ -341,7 +370,8 @@ Raps2::Stop Raps2::run(u64 max_insns) {
     }
     if (n == 0 && cpu.halted()) {
       u64 nt = sched.next_time();
-      if (nt == ~0ull) return Stop::Idle;
+      if (nt == ~0ull && !cycle_limit_) return Stop::Idle;
+      if (cycle_limit_ && nt > cycle_limit_) nt = cycle_limit_;  // paced run: never skip past the caller's horizon
       if (nt > now()) idle_skip_ += nt - now();
     }
   }
