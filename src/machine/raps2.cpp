@@ -31,6 +31,9 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
                   static_cast<unsigned long long>(now()));
     };
   }
+  task_sampling_ = std::getenv("TAURUS_TASKS") != nullptr;
+  if (const char* e = std::getenv("TAURUS_TRACETASK")) trace_task_ = static_cast<int>(std::strtoul(e, nullptr, 16));
+  if (const char* e = std::getenv("TAURUS_TRACEFROM")) trace_from_ = std::strtoull(e, nullptr, 0);
   if (const char* e = std::getenv("TAURUS_SAMPLE")) {  // "lo:hi" instruction-count window: print pc after each slice
     sample_lo_ = std::strtoull(e, nullptr, 0);
     const char* c = std::strchr(e, ':');
@@ -174,6 +177,16 @@ void Raps2::build_memory_map() {
   // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
+    // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),
+    // +0x24 command (bit 0 = go). Every transfer is acknowledged and completes after a short delay (status bit 0 = done,
+    // handler 0xF0601B30 calls the client callback with "ok"); read data is not modelled (buffers stay as they are).
+    if (addr == 0x20030908) i2c_status_ &= ~val;
+    if (addr == 0x20030924 && (val & 1) && val != 0x8080) {
+      sched.schedule(2000, [this] {
+        i2c_status_ |= 1;
+        intc.raise(0x75);
+      });
+    }
     if (addr == 0x20039284) timer_enable(0, val & 1);
     if (addr == 0x200392A4) timer_set(0, static_cast<int32_t>(val), false);
     if (addr == 0x200392A8) timer_set(0, static_cast<int32_t>(val), true);
@@ -181,6 +194,7 @@ void Raps2::build_memory_map() {
   p3->override_read_fn(0x200392A4, [this](u32) { return static_cast<u32>(timer_value(0)); });
   // 0x20030910: status of a peripheral at 0x20030900 (kernel init 0xF0600980: writes +0x24 = 0x8080, then spins on
   // bit 0). Unknown device; report ready.
+  p3->override_read_fn(0x20030908, [this](u32) { return i2c_status_; });
   p3->override_read_fn(0x20030910, [](u32 stored) { return stored | 1; });
   // 0x20036704: kernel 0xF02431A2 writes 2 and spins until bit 2 is set (PLL/clock-unit "done" bit). Report done.
   p3->override_read_fn(0x20036704, [](u32 stored) { return stored | 4; });
@@ -288,6 +302,15 @@ Raps2::Stop Raps2::run(u64 max_insns) {
     u64 budget = max_insns ? std::min<u64>(max_insns - executed, 4096) : 4096;
     u64 next = sched.next_time();
     if (next != ~0ull) budget = std::min<u64>(budget, std::max<u64>(1, next > now() ? next - now() : 1));
+    if (trace_task_ >= 0 && cpu.instr_count() >= trace_from_) {  // debug: single-step, print PCs of one task
+      budget = 1;
+      u8 t = 0xFF;
+      read_guest(0xD9C332A6, &t, 1);
+      if (t == trace_task_) {
+        u32 pc = cpu.pc();
+        std::printf("TT %llu %08x\n", static_cast<unsigned long long>(cpu.instr_count()), pc);
+      }
+    }
     if (trace_pc) {
       budget = 1;
       u32 pc = cpu.pc();
@@ -298,6 +321,13 @@ Raps2::Stop Raps2::run(u64 max_insns) {
     if (sample_lo_ && cpu.instr_count() >= sample_lo_ && cpu.instr_count() <= sample_hi_)
       std::printf("SAMPLE %08x\n", cpu.pc());
     executed += static_cast<u64>(n);
+    if (task_sampling_) {  // debug: histogram of the kernel's current task id (byte at [0xD9C332A4]+2)
+      u8 t = 0xFF;
+      read_guest(0xD9C332A6, &t, 1);
+      ++task_hist_[t];
+      task_last_pc_[t] = cpu.pc(); task_last_lr_[t] = cpu.reg(14);
+      if (const char* w = std::getenv("TAURUS_TASKPC")) if (t == std::strtoul(w, nullptr, 16)) std::printf("TPC %08x lr=%08x\n", cpu.pc(), cpu.reg(14));
+    }
     if (n >= 64 && !trace_pc) {
       auto h = cpu.pc_history();
       bool same = true;

@@ -85,6 +85,14 @@ class Raps2 {
   int64_t timer_c0_[2] = {0, 0};
   bool timer_enabled_[2] = {false, false};
   u64 sample_lo_ = 0, sample_hi_ = 0;
+  bool task_sampling_ = false;
+  u32 i2c_status_ = 0;
+  int trace_task_ = -1;
+  u64 trace_from_ = 0;
+ public:
+  u64 task_hist_[256] = {};
+  u32 task_last_pc_[256] = {}, task_last_lr_[256] = {};
+ private:
   void dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val);
   UnknownDevice* add_stub(const char* name, u32 base, u32 size);
 

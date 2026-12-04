@@ -69,6 +69,42 @@ void install_fw_hooks(Raps2& m) {
       m.fw_log("KT", b);
       return false;
     });
+  // Kernel string trace 0xF047A168(fmt, ...): optional (TAURUS_STRACE=1).
+  if (std::getenv("TAURUS_STRACE"))
+    m.cpu.add_exec_hook(0xF047A168, [&m](Arm926& c) {
+      emit(m, "S", format_pending_printf(m));
+      return false;
+    });
+  // ISI/PhoNet message router 0xF05E224C(msg): optional (TAURUS_ISI=1) dump of the header and the first payload bytes.
+  if (std::getenv("TAURUS_ISI"))
+    m.cpu.add_exec_hook(0xF05E224C, [&m](Arm926& c) {
+      u32 p = c.reg(0);
+      u8 b[24] = {};
+      m.read_guest(p, b, sizeof b);
+      char s[240];
+      int n = std::snprintf(s, sizeof s, "t=%llu", static_cast<unsigned long long>(m.now()));
+      for (int i = 0; i < 24; ++i) n += std::snprintf(s + n, sizeof s - n, " %02x", b[i]);
+      u8 task = 0xFF;
+      m.read_guest(0xD9C332A6, &task, 1);
+      n += std::snprintf(s + n, sizeof s - n, " task=%02x lr=%08x", task, c.reg(14));
+      m.fw_log("ISI", s);
+      return false;
+    });
+  // OS message send 0xF0474A9E(task, msg) / 0xF0475012: optional (TAURUS_OSMSG=1).
+  if (std::getenv("TAURUS_OSMSG"))
+    for (u32 fn : {0xF0474A9Eu, 0xF0475012u})
+      m.cpu.add_exec_hook(fn, [&m](Arm926& c) {
+        u8 b[16] = {};
+        m.read_guest(c.reg(1), b, sizeof b);
+        u8 task = 0xFF;
+        m.read_guest(0xD9C332A6, &task, 1);
+        char s[200];
+        int n = std::snprintf(s, sizeof s, "t=%llu i=%llu to=%02x from=%02x lr=%08x msg=", static_cast<unsigned long long>(m.now()), static_cast<unsigned long long>(c.instr_count()),
+                              c.reg(0), task, c.reg(14));
+        for (int i = 0; i < 16; ++i) n += std::snprintf(s + n, sizeof s - n, " %02x", b[i]);
+        m.fw_log("OS", s);
+        return false;
+      });
   if (code_matches(m, kAdaPrintf, 0xA1200 + 0x1908, 32)) add_printf_hook(m, kAdaPrintf, "ADA");
   else TLOG(log::Cat::fw, log::Level::Warn, "ADA printf hook not installed: code mismatch");
 

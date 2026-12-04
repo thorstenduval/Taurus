@@ -188,6 +188,9 @@ int main(int argc, char** argv) {
       if (m.intc.enabled(i)) std::printf(" %02x%s", i, m.intc.pending(i) ? "*" : "");
     std::printf("\n");
   }
+  if (std::getenv("TAURUS_TASKS"))
+    for (int i = 0; i < 256; ++i)
+      if (m.task_hist_[i]) std::printf("TASK %02x: %llu slices last pc=%08x lr=%08x\n", i, static_cast<unsigned long long>(m.task_hist_[i]), m.task_last_pc_[i], m.task_last_lr_[i]);
   const char* reason = "?";
   switch (why) {
     case taurus::Raps2::Stop::MaxInsns: reason = "instruction limit reached"; break;
