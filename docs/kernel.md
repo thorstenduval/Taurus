@@ -96,3 +96,45 @@ Current blocker: panic hw_reset_generate(13) at 0xF05D98B2 (lr f05d98b7): list l
 in the power module's table at 0xD9C31DF4 returns 0 (assert). Looks like a message/timer entry that was expected to
 exist (race with our timers or a missing earlier event). Unexplored: PMM items (0x2b, 0xC1, 0x135 ... read via
 0xF037EBC2 return 0x11 = not found because the PMM flash area is empty).
+
+
+## Boot to the first picture (agent log, 2026-12-05)
+
+Path from the old blocker (hw_reset_generate(13) in the power module) to the NOKIA boot logo on the LCD. All fixes are in
+`src/boot/hle_patches.cpp`, `src/machine/raps2.cpp`, `src/hw/lcd.cpp`, `src/cpu/arm_exec.cpp`.
+
+1. **0x4E/0x80 power-registry entry.** The table at 0xD9C31DF4 is a registry of (id, type) records kept by the power module
+   (add = 0xF05DAB44, delete = 0xF05D987C, wrapper 0xF05D99DA(op, id, type), op 0 = delete, 1 = add). The entry (0x4E,0x80) is
+   added by the module-init message handler 0xF027C9FF (message 0xC012 of module 0x12, handler table 0xF07CF904, strings
+   "BTCS_RUNLEVEL_*") through 0xF0286820. That message never arrives before the power-on request (0xF027D5F4 -> 0xF0286850
+   deletes the entry) comes in, so the delete asserted. Cause not found (ordering of start-up messages); worked around by
+   skipping the delete at 0xF0286850 (HLE patch).
+2. **CP14.** The kernel's trace code executes `MRC p14,7,r0,c0,c0,0` (0xF0711820, chip id). Undefined on our CPU -> kernel
+   coredump. Now reads 0 (only opc1 = 7; other CP14 stays undefined, unit test).
+3. **OS timers were wrong.** The two timers (0x20039280 IRQ 0xDD, 0x20040280 IRQ 0xB2) are signed 32-bit down counters at
+   38.4 MHz: +0x24 write = set, +0x28 write = ADD, +0x24 read = counter (keeps counting below zero after the expiry), IRQ when
+   it crosses zero, +4 = enable. The kernel's timer-queue ISR writes the next delta (0xFFFFFFFF = queue empty -> never fires)
+   into +0x28. The old "one-shot countdown" model fired spurious tick IRQs with an empty queue -> assert in 0xF05EA64E.
+   See `Raps2::timer_set`. Debug: TAURUS_TIMERLOG=1.
+4. **PMM item 0x2B** (power module start-up reason mask): flash PMM is empty so every PMM read returns "not found" (0x11) and
+   0x2B defaults to 0xFF, arming the 2 s "start-up not finished" power-off (message 0x119). HLE of 0xF037EBC2 returns 0.
+   Other PMM items (0xC1, 0x135, 0x8, 0x60, 0x134, ...) still "not found" and the firmware copes. A real synthetic PMM
+   would need the item format of 0xF0222C5C.. (not decoded).
+5. **Modem device 0x7C.** After the DSP bring-up the power module waits for device 0x7C (cellular modem; table 0xF080FACE) to
+   announce itself (handler 0xF05DA228 clears the device's bit in the mask byte 0xD9C31DC8+0x13; when empty it sets state 1,
+   sends 0xDC ...). The 1.4 s timer 0x117 eventually ends in the timeout 0xF05DAFCC -> reset 0x18. HLE: the timeout is turned
+   into the "device alive" event (tail call into 0xF05DA228 with sender 0x7C forced at 0xF05DA234, router-table byte
+   0xD9C3E9CA+0x1F set).
+6. **Start-up reason bit 0.** The ADA reason word (0x4004 here) never has bit 0; kernel 0xF06B9C74 ("MTC_Prod_MandatoryInit: PWR
+   key startup: Show BootLogo") only shows the boot logo when it is set. HLE: set bit 0 at ADA 0x08001D32.
+7. **LCD.** After 5 the panel gets initialised and the logo is DMAed. Register model: `LcdInterface` (src/hw/lcd.cpp). The
+   panel is a DCS-like controller: 0x2A/0x2B window (4 parameter bytes, big endian), 0x2C memory write, 0x3A = 6 (18 bit),
+   0x29 display on, 0xDA/DB/DC ID reads. Control word (+4): 0x07600000 = command byte follows in +0x10, 0x0764xxxx = data
+   phase of (xxxx+1) bytes, packed 4 per FIFO word; bit 31 = pixel stream. The frame is pushed by the DMA controller:
+8. **DMA controller** at 0x20040C00 + n*0x400 (n = channel, IRQ 5+n; driver 0xF05EAC58..0xF05EB05E): +4 enable, +8 start (write
+   non-zero; reads 1 while busy, kernel stops it by writing 0 and polling), +0x14 source (physical), +0x18 unit bytes,
+   +0x20 destination (fixed when it is a peripheral), +0x2C count-1. The frame buffer is 240x320x32 bit (0x00RRGGBB), 76800
+   words per frame, pushed to 0x20022610 in one DMA; the LCD model treats each word as one pixel. Debug: TAURUS_DMALOG=1,
+   TAURUS_LCDLOG=1, TAURUS_LCDDUMP=prefix (save every completed frame), TAURUS_INTSUM=1 (enabled IRQs at exit).
+
+Result: frame 1 white (panel clear), frame 2 = NOKIA logo ([screenshot, not in repo]), ~95 M cycles (0.3 s emulated, ~5 s host).

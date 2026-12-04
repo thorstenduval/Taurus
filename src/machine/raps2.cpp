@@ -22,6 +22,15 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
     std::fflush(stdout);
   };
   build_memory_map();
+  if (const char* e = std::getenv("TAURUS_LCDDUMP")) {  // prefix: save every completed frame as PREFIX_<n>.ppm
+    std::string prefix = e;
+    lcd.on_frame = [this, prefix] {
+      std::string f = prefix + "_" + std::to_string(lcd.frames()) + ".ppm";
+      lcd.save_ppm(f);
+      std::printf("LCD frame %llu saved to %s at cycle %llu\n", static_cast<unsigned long long>(lcd.frames()), f.c_str(),
+                  static_cast<unsigned long long>(now()));
+    };
+  }
   if (const char* e = std::getenv("TAURUS_SAMPLE")) {  // "lo:hi" instruction-count window: print pc after each slice
     sample_lo_ = std::strtoull(e, nullptr, 0);
     const char* c = std::strchr(e, ':');
@@ -45,28 +54,87 @@ UnknownDevice* Raps2::stub(const std::string& name) {
 
 void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
   if (addr < 0x20038B04 || addr > 0x20038B18 || (addr & 3) || val != 0xFFFFFFFFu) return;
+  if (std::getenv("TAURUS_SEMLOG")) std::printf("SEM write -1 %08x now=%llu pc=%08x\n", addr, (unsigned long long)now(), cpu.pc());
   sched.schedule(40, [dev, addr] { dev->preset(addr, 1); });
 }
 
-// One-shot OS timer (0x200392A4): the kernel writes a countdown in 38.4 MHz ticks (MCU 299.52 MHz = 7.8 cycles per tick);
-// IRQ 0xDD fires at zero and the register reads back the remaining ticks.
-void Raps2::timer_arm(int t, u32 ticks) {
-  static const u32 irq[2] = {0xDD, 0xB2};
-  if (std::getenv("TAURUS_TIMERLOG"))
-    std::printf("TIMER%d arm now=%llu ticks=%d (%.3f ms) pc=%08x\n", t, static_cast<unsigned long long>(now()),
-                static_cast<int>(ticks), static_cast<int>(ticks) / 38400.0, cpu.pc());
-  if (timer_event_[t]) sched.cancel(timer_event_[t]);
-  timer_deadline_[t] = now() + static_cast<u64>(ticks) * 78 / 10;
-  timer_event_[t] = sched.schedule(static_cast<u64>(ticks) * 78 / 10 + 1, [this, t] {
-    timer_event_[t] = 0;
-    intc.raise(irq[t]);
-  });
+// OS timers (0x20039280 -> IRQ 0xDD, 0x20040280 -> IRQ 0xB2): a signed 32-bit down-counter at 38.4 MHz (7.8 MCU cycles
+// per tick). +0x24 writes set it, +0x28 writes ADD to it, +0x24 reads return it (it keeps counting below zero after the
+// expiry: kernel 0xF05EA702 handles a negative reading). The IRQ is raised when the counter crosses zero downwards,
+// i.e. when a write leaves it <= 0 while it was > 0 before, or when it runs down. Deduced from the timer queue code at
+// 0xF05EA560..0xF05EA730 (insert: new earlier entry -> +0x28 = new - current; ISR: +0x28 = next delta, -1 = empty).
+int64_t Raps2::timer_value(int t) const {
+  int64_t el = static_cast<int64_t>((now() - timer_t0_[t]) * 10 / 78);
+  return timer_c0_[t] - el;
 }
 
-u32 Raps2::timer_remaining(int t) const {
-  if (!timer_event_[t]) return 0;
-  u64 n = now();
-  return n >= timer_deadline_[t] ? 0 : static_cast<u32>((timer_deadline_[t] - n) * 10 / 78);
+void Raps2::timer_set(int t, int64_t value, bool add) {
+  static const u32 irq[2] = {0xDD, 0xB2};
+  int64_t before = timer_enabled_[t] ? timer_value(t) : 0;
+  int64_t v = add ? before + value : value;
+  v = static_cast<int32_t>(static_cast<u32>(v));  // 32-bit wrap
+  if (std::getenv("TAURUS_TIMERLOG"))
+    std::printf("TIMER%d %s %lld -> %lld (before %lld) now=%llu pc=%08x\n", t, add ? "add" : "set", static_cast<long long>(value),
+                static_cast<long long>(v), static_cast<long long>(before), static_cast<unsigned long long>(now()), cpu.pc());
+  timer_c0_[t] = v;
+  timer_t0_[t] = now();
+  if (timer_event_[t]) sched.cancel(timer_event_[t]);
+  timer_event_[t] = 0;
+  if (!timer_enabled_[t]) return;
+  u64 delay = 0;
+  bool fire = false;
+  if (v > 0) {
+    delay = static_cast<u64>(v) * 78 / 10 + 1;
+    fire = true;
+  } else if (before > 0 || !add) {  // crossed zero by this write
+    delay = 1;
+    fire = true;
+  }
+  if (fire)
+    timer_event_[t] = sched.schedule(delay, [this, t] {
+      timer_event_[t] = 0;
+      if (std::getenv("TAURUS_TIMERLOG")) std::printf("TIMER%d FIRE now=%llu\n", t, static_cast<unsigned long long>(now()));
+      intc.raise(irq[t]);
+    });
+}
+
+void Raps2::timer_enable(int t, bool on) {
+  if (on == timer_enabled_[t]) return;
+  timer_enabled_[t] = on;
+  if (!on) {
+    if (timer_event_[t]) sched.cancel(timer_event_[t]);
+    timer_event_[t] = 0;
+  } else {
+    timer_c0_[t] = timer_c0_[t] > 0 ? timer_c0_[t] : -1;  // restarted with the old counter: do not fire by itself
+    timer_t0_[t] = now();
+  }
+}
+
+void Raps2::dma_start(int ch) {
+  UnknownDevice* d = stub("per-20040000");
+  u32 base = 0x20040C00u + static_cast<u32>(ch) * 0x400u;
+  u32 src = d->stored(base + 0x14), dst = d->stored(base + 0x20), unit = d->stored(base + 0x18);
+  u32 count = d->stored(base + 0x2C) + 1;
+  if (unit != 1 && unit != 2 && unit != 4) unit = 4;
+  bool fixed_dst = dst >= 0x20000000u && dst < 0x30000000u;
+  if (std::getenv("TAURUS_DMALOG"))
+    std::printf("DMA%d start src=%08x dst=%08x unit=%u count=%u (%s) pc=%08x\n", ch, src, dst, unit, count,
+                fixed_dst ? "peripheral" : "memory", cpu.pc());
+  for (u32 i = 0; i < count; ++i) {
+    u32 v = unit == 4 ? bus.read32(src) : unit == 2 ? bus.read16(src) : bus.read8(src);
+    u32 da = fixed_dst ? dst : dst + i * unit;
+    if (unit == 4) bus.write32(da, v);
+    else if (unit == 2) bus.write16(da, static_cast<u16>(v));
+    else bus.write8(da, static_cast<u8>(v));
+    src += unit;
+  }
+  dma_busy_[ch] = true;
+  u64 delay = 200 + static_cast<u64>(count) * 4;  // rough: 4 cycles per transfer
+  dma_event_[ch] = sched.schedule(delay, [this, ch] {
+    dma_event_[ch] = 0;
+    dma_busy_[ch] = false;
+    intc.raise(5 + static_cast<u32>(ch));
+  });
 }
 
 void Raps2::build_memory_map() {
@@ -78,22 +146,9 @@ void Raps2::build_memory_map() {
   bus.map_ram(0x10000000, config.sdram_mb << 20, "sdram");
   add_stub("emif-14000000", 0x14000000, 0x1000);
   UnknownDevice* p2 = add_stub("per-20020000", 0x20020000, 0x4000);
-  // 0x20022600: command/data interface (kernel 0xF02F998C..: command word at +4, data at +0x10, status at +8).
-  // Status bit 3 = ready: the driver spins on it before and after every transfer. Always ready (no device behind it
-  // yet: probably the LCD module's serial/parallel interface).
-  p2->override_read_fn(0x20022608, [](u32 stored) { return stored | 0x8; });
-  // 0x20022610: LCD data FIFO. After a read command (0xDA/0xDB/0xDC = panel ID1/2/3, see kernel 0xF02FC134) the
-  // driver reads the answer here. Without a panel the echo of the command byte comes back, which the driver treats
-  // as "no ID". Answer like a real panel; the firmware's panel table (0xF07D5B34) holds {ID1, ID2} -> init script
-  // records, e.g. {0xE3, 0x91} -> display code 0x41.
-  p2->override_read_fn(0x20022610, [](u32 stored) {
-    switch (stored & 0xFF) {
-      case 0xDA: return 0xE3u;
-      case 0xDB: return 0x91u;
-      case 0xDC: return 0x01u;
-      default: return stored;
-    }
-  });
+  // 0x20022600: LCD module interface (src/hw/lcd.cpp, kernel driver 0xF02F97A0..).
+  lcd_if.set_pc_provider([this] { return cpu.pc(); });
+  bus.map_mmio(0x20022600, 0x100, &lcd_if, "lcd");
   UnknownDevice* p3 = add_stub("per-20030000", 0x20030000, 0xA000);
   // 0x20039B4C: serial-transfer control (ADA 0x692..0x734 writes 0x9480/0xF480 words and waits for bit 4).
   // Bit 4 = transfer done: report done immediately.
@@ -119,11 +174,11 @@ void Raps2::build_memory_map() {
   // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
-    if (addr == 0x200392A4) timer_arm(0, val);
-    // 0x200392A8: the kernel's next deadline (ticks from now; observed 2 s, 6 s, 10 s values). Negative = already late.
-    if (addr == 0x200392A8) timer_arm(0, static_cast<int32_t>(val) < 0 ? 1u : val);
+    if (addr == 0x20039284) timer_enable(0, val & 1);
+    if (addr == 0x200392A4) timer_set(0, static_cast<int32_t>(val), false);
+    if (addr == 0x200392A8) timer_set(0, static_cast<int32_t>(val), true);
   };
-  p3->override_read_fn(0x200392A4, [this](u32) { return timer_remaining(0); });
+  p3->override_read_fn(0x200392A4, [this](u32) { return static_cast<u32>(timer_value(0)); });
   // 0x20030910: status of a peripheral at 0x20030900 (kernel init 0xF0600980: writes +0x24 = 0x8080, then spins on
   // bit 0). Unknown device; report ready.
   p3->override_read_fn(0x20030910, [](u32 stored) { return stored | 1; });
@@ -133,11 +188,27 @@ void Raps2::build_memory_map() {
   // 0x20040280: second one-shot timer, same layout as 0x20039280 (+4 enable, +0x24 countdown, +0x28 adjust), IRQ 0xB2.
   // Kernel code 0xF05EA6F0: the 5 ms OS tick that drives the message timers (f0466b30). Without it no kernel timeout
   // (start-up waits, power-key timers) ever fires correctly.
-  p4->on_write = [this](u32 addr, u32 val) {
-    if (addr == 0x200402A4) timer_arm(1, val);
-    if (addr == 0x200402A8) timer_arm(1, static_cast<int32_t>(val) < 0 ? 1u : val);
+  p4->on_write = [this, p4](u32 addr, u32 val) {
+    // DMA controller: channel n at 0x20040C00 + n*0x400 (kernel driver 0xF05EAC58..0xF05EB05E, IRQ 5+n). Registers:
+    // +4 enable, +8 start (write != 0) / busy (reads 1 while running, 0 when idle or done), +0x14 source (physical),
+    // +0x18 unit bytes, +0x20 destination (physical; fixed when it is a peripheral), +0x2C count-1.
+    for (int ch = 0; ch < 6; ++ch)
+      if (addr == 0x20040C08u + static_cast<u32>(ch) * 0x400u) {
+        if (val) dma_start(ch);
+        else {
+          dma_busy_[ch] = false;
+          if (dma_event_[ch]) sched.cancel(dma_event_[ch]);
+          dma_event_[ch] = 0;
+        }
+      }
+    (void)p4;
+    if (addr == 0x20040284) timer_enable(1, val & 1);
+    if (addr == 0x200402A4) timer_set(1, static_cast<int32_t>(val), false);
+    if (addr == 0x200402A8) timer_set(1, static_cast<int32_t>(val), true);
   };
-  p4->override_read_fn(0x200402A4, [this](u32) { return timer_remaining(1); });
+  for (int ch = 0; ch < 6; ++ch)
+    p4->override_read_fn(0x20040C08u + static_cast<u32>(ch) * 0x400u, [this, ch](u32) { return dma_busy_[ch] ? 1u : 0u; });
+  p4->override_read_fn(0x200402A4, [this](u32) { return static_cast<u32>(timer_value(1)); });
   add_stub("xti-20050000", 0x20050000, 0x3000);
   cbus.set_pc_provider([this] { return cpu.pc(); });
   bus.map_mmio(0x20038800, 0x100, &cbus, "cbus");
@@ -182,6 +253,13 @@ bool Raps2::read_guest(u32 va, u8* out, size_t len) {
     if (cpu.mmu_enabled() && !cpu.translate(a, pa, Access::Read, false)) return false;
     out[i] = bus.read8(pa);
   }
+  return true;
+}
+
+bool Raps2::write_guest8(u32 va, u8 v) {
+  u32 pa = va;
+  if (cpu.mmu_enabled() && !cpu.translate(va, pa, Access::Write, false)) return false;
+  bus.write8(pa, v);
   return true;
 }
 

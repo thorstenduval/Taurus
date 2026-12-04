@@ -165,7 +165,15 @@ int main(int argc, char** argv) {
       SDL_RenderPresent(ren);
       if (why != taurus::Raps2::Stop::MaxInsns) break;  // fatal / idle / spin: leave the last frame up for a moment
     }
-    if (why != taurus::Raps2::Stop::MaxInsns) SDL_Delay(1500);
+    if (why != taurus::Raps2::Stop::MaxInsns && !quit) {  // the guest stopped (panic/idle): keep the last frame up until closed
+      std::fprintf(stderr, "guest stopped; close the window to exit\n");
+      while (!quit) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev))
+          if (ev.type == SDL_QUIT) quit = true;
+        SDL_Delay(50);
+      }
+    }
     SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
   } else
 #endif
@@ -174,6 +182,12 @@ int main(int argc, char** argv) {
     why = m.run(max_insns);
   }
   if (!lcd_ppm.empty() && m.lcd.save_ppm(lcd_ppm)) std::printf("display saved to %s\n", lcd_ppm.c_str());
+  if (std::getenv("TAURUS_INTSUM")) {
+    std::printf("enabled IRQs:");
+    for (taurus::u32 i = 0; i < taurus::Intc::kSources; ++i)
+      if (m.intc.enabled(i)) std::printf(" %02x%s", i, m.intc.pending(i) ? "*" : "");
+    std::printf("\n");
+  }
   const char* reason = "?";
   switch (why) {
     case taurus::Raps2::Stop::MaxInsns: reason = "instruction limit reached"; break;

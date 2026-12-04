@@ -87,6 +87,59 @@ void install_loader_patches(Raps2& m) {
 
 void install_hle_patches(Raps2& m) {
   synthesize_xsr_metadata(m.nand);
+  // PATCH (temporary): kernel 0xF0286850 deletes the power-registry entry (0x4E, 0x80) that the module init message
+  // (0xC012 -> 0xF027C9FF -> 0xF027D974) would have created; our boot reaches the power-on request first and the
+  // delete asserts (hw_reset_generate(13)). Skip the delete.
+  m.cpu.add_exec_hook(0xF0286850, [](Arm926& c) {
+    c.set_pc(c.reg(14));
+    return true;
+  });
+  // PATCH (start-up reason): ADA 0x08001C02 builds the start-up reason word from PEARL/GPIO state (bit 2 = 0x4 and 0x4000 here).
+  // The kernel (0xF06B9C74, "MTC_Prod_MandatoryInit: PWR key startup: Show BootLogo") only takes the power-key start-up path
+  // when bit 0 is set, which nothing in ADA ever sets: we press the power key.
+  m.cpu.add_exec_hook(0x08001D32, [](Arm926& c) {
+    c.set_reg(4, c.reg(4) | 1);
+    return false;
+  });
+  // PATCH (modem out of scope): 0xF05DAFCC is the power module's "device did not come up in time" timeout (state byte
+  // [0xD9C31DC8+0x12] == 2 = waiting, mask byte +0x13 = devices still missing; table 0xF080FACE lists them: just 0x7C = the
+  // cellular modem/DSP). Without it the timeout ends in hw_reset_generate(0x18) via 0xF06B9C4C. Instead of waiting for the
+  // modem's "alive" message we play it: jump into the message handler 0xF05DA228 (which clears the device's mask bit, and
+  // when the mask is empty moves the power state machine on: state 1, message 0xDC ...) pretending the message came from
+  // device 0x7C (hook at 0xF05DA234 supplies the sender byte), and mark the device present in the router table 0xD9C3E9CA.
+  auto fake_modem = std::make_shared<bool>(false);
+  m.cpu.add_exec_hook(0xF05DAFCC, [&m, fake_modem](Arm926& c) {
+    u8 st = 0;
+    m.read_guest(0xD9C31DC8u + 0x12, &st, 1);
+    if (st != 2) {  // not waiting for devices: ignore the timeout
+      c.set_pc(c.reg(14));
+      return true;
+    }
+    m.write_guest8(0xD9C3E9CAu + 0x1F, 1);
+    *fake_modem = true;
+    TLOG(log::Cat::boot, log::Level::Info, "HLE: faking the 'device 0x7C alive' message to the power module");
+    c.set_pc(0xF05DA228u | 1);  // tail-call the handler: it returns to our caller
+    return true;
+  });
+  m.cpu.add_exec_hook(0xF05DA234, [fake_modem](Arm926& c) {
+    if (!*fake_modem) return false;
+    *fake_modem = false;
+    c.set_reg(4, 0x7C);
+    c.set_pc(0xF05DA236u | 1);
+    return true;
+  });
+  // PATCH (synthetic PMM item): kernel PMM read 0xF037EBC2(item, index, 0, size, [sp] = out). The PMM area of the flash
+  // is empty (not part of the firmware package), every read returns "not found" (0x11). Item 0x2B (power module
+  // start-up reason mask, read in 0xF05DB6DE/0xF05DB121) then defaults to 0xFF, which arms the 2 s "start-up not
+  // finished" power-off timer (message 0x119). Provide 0x2B = 0 (no start-up condition watched).
+  m.cpu.add_exec_hook(0xF037EBC2, [&m](Arm926& c) {
+    if (c.reg(0) != 0x2B) return false;
+    u32 buf = m.read_guest32(c.reg(13)), n = c.reg(3);
+    for (u32 i = 0; i < n && i < 16; ++i) m.write_guest8(buf + i, 0);
+    c.set_reg(0, 0);
+    c.set_pc(c.reg(14));
+    return true;
+  });
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

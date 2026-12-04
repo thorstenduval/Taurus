@@ -1,6 +1,7 @@
 #include "hw/lcd.h"
 
 #include <cstdio>
+#include <cstdlib>
 
 namespace taurus {
 
@@ -21,6 +22,7 @@ void Lcd::push_rgb888(u8 r, u8 g, u8 b) {
     if (++cy_ > y1_) {
       cy_ = y0_;
       ++frames_;
+      if (on_frame) on_frame();
     }
   }
 }
@@ -40,6 +42,83 @@ bool Lcd::save_ppm(const std::string& path) const {
   }
   std::fclose(f);
   return true;
+}
+
+
+u32 LcdInterface::read(u32 addr, int size) {
+  u32 off = addr & 0xFF;
+  if (off == 0x08) return UnknownDevice::read(addr, size) | 0x8;  // always ready
+  if (off == 0x10) {  // answer of a read command: panel ID registers (firmware table 0xF07D5B34: {0xE3, 0x91} -> 0x41)
+    switch (cmd_) {
+      case 0xDA: return 0xE3;
+      case 0xDB: return 0x91;
+      case 0xDC: return 0x01;
+      default: return last_data_;
+    }
+  }
+  return UnknownDevice::read(addr, size);
+}
+
+void LcdInterface::write(u32 addr, u32 val, int size) {
+  UnknownDevice::write(addr, val, size);
+  u32 off = addr & 0xFF;
+  if (!log_ && std::getenv("TAURUS_LCDLOG")) log_ = true;
+  if (off == 0x04) {
+    ctrl_ = val;
+    if (!(val & 0x80000000u) && (val & (1u << 18))) remaining_ = (val & 0x3FFFF) + 1;
+    if (log_) std::printf("LCD ctrl %08x\n", val);
+  } else if (off == 0x0C) {
+    mode_ = val;
+    if (log_) std::printf("LCD mode %08x\n", val);
+  } else if (off == 0x3C && log_) {
+    std::printf("LCD dma len %08x\n", val);
+  } else if (off == 0x10) {
+    last_data_ = val;
+    if (ctrl_ & 0x80000000u) {
+      pixel_word(val);
+    } else if (!(ctrl_ & (1u << 18))) {
+      command(static_cast<u8>(val));
+    } else {
+      for (int i = 0; i < 4 && remaining_ > 0; ++i, --remaining_) data_byte(static_cast<u8>(val >> (8 * i)));
+    }
+  }
+}
+
+void LcdInterface::command(u8 c) {
+  cmd_ = c;
+  nparam_ = 0;
+  pix_n_ = 0;
+  if (log_) std::printf("LCD cmd %02x\n", c);
+  switch (c) {
+    case 0x29: display_on_ = true; break;
+    case 0x28: display_on_ = false; break;
+    case 0x2C: lcd_.set_window(lcd_.win_x0(), lcd_.win_y0(), lcd_.win_x1(), lcd_.win_y1()); break;  // rewind the cursor
+    default: break;
+  }
+}
+
+void LcdInterface::data_byte(u8 b) {
+  if (cmd_ == 0x2C || cmd_ == 0x3C) {  // RGB byte triples
+    pix_[pix_n_++] = b;
+    if (pix_n_ == 3) {
+      lcd_.push_rgb888(pix_[0], pix_[1], pix_[2]);
+      ++pixel_words_;
+      pix_n_ = 0;
+    }
+    return;
+  }
+  if (nparam_ < 8) params_[nparam_++] = b;
+  if (log_) std::printf("LCD param %02x (cmd %02x #%u)\n", b, cmd_, nparam_);
+  if ((cmd_ == 0x2A || cmd_ == 0x2B) && nparam_ == 4) {
+    u32 a = (static_cast<u32>(params_[0]) << 8) | params_[1], e = (static_cast<u32>(params_[2]) << 8) | params_[3];
+    if (cmd_ == 0x2A) lcd_.set_window(a, lcd_.win_y0(), e, lcd_.win_y1());
+    else lcd_.set_window(lcd_.win_x0(), a, lcd_.win_x1(), e);
+  }
+}
+
+void LcdInterface::pixel_word(u32 w) {
+  lcd_.push_rgb888(static_cast<u8>(w >> 16), static_cast<u8>(w >> 8), static_cast<u8>(w));
+  ++pixel_words_;
 }
 
 }  // namespace taurus

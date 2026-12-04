@@ -458,6 +458,13 @@ void Arm926::arm_branch(u32 insn) {
 }
 
 void Arm926::arm_cp(u32 insn) {
+  if (((insn >> 8) & 15) == 14 && !user_ && (insn & 0x10) && ((insn >> 21) & 7) == 7) {
+    // CP14 opcode 1 = 7 (debug/trace unit): the kernel probes it (MRC p14,7,r0,c0,c0,0 at 0xF0711820 = chip id for the trace code).
+    // Read as zero, writes ignored.
+    u32 rd14 = (insn >> 12) & 15;
+    if ((insn & (1u << 20)) && rd14 != 15) r_[rd14] = 0;
+    return;
+  }
   if (((insn >> 8) & 15) != 15 || user_ || !(insn & 0x10)) throw UndefinedEx{};
   u32 opc1 = (insn >> 21) & 7, crn = (insn >> 16) & 15, rd = (insn >> 12) & 15, opc2 = (insn >> 5) & 7,
       crm = insn & 15;

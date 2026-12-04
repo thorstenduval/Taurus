@@ -93,3 +93,26 @@ M5 (first LCD frame) → M6 (input).
   0x14 -> 1 (DSP0 check), debug env vars TAURUS_KTRACE / TAURUS_TIMERLOG / TAURUS_SAMPLE.
 - Now: DSP bring-up and MCUSW1 demand paging work; boot reaches ~208 M insns then panics in the power module
   (hw_reset_generate(13) at 0xF05D98B2, table lookup id 0x4E/0x80 fails). Next: find who should have inserted that entry.
+
+
+## Session 3 (2026-12-05): first picture
+
+**The firmware now draws the NOKIA boot logo on the emulated LCD** (`[screenshot, not in repo]`, 240x320; frame 1 is the white panel
+clear, frame 2 the logo). `./build/taurus` (no flags) opens the SDL window and shows it after ~5 s host time (0.3 s emulated);
+`./build/taurus --headless --max-insns 200000000 --lcd-ppm out.ppm` saves it. Details and all the fixes that got here are in
+docs/kernel.md "Boot to the first picture": timer model rewritten (signed down counters), CP14 probe, 0x4E/0x80 registry
+delete skipped, PMM item 0x2B, "modem 0x7C alive" faked, start-up reason bit 0 (power key -> boot logo), LCD register model
+(`LcdInterface`), DMA controller model (0x20040C00, IRQ 5+n). Unit tests pass (100).
+
+Boot after the logo: the kernel is up and idle (WFI, periodic ADC/Pearl polling, 1.4 s power-module timers, a white/logo
+refresh every few minutes of emulated time), no panics for 3 G instructions (~6 min emulated).
+
+**Next blocker: nothing moves on to the idle screen.** Enabled IRQs at the end: 23 2c 2d 48 63 64 75 90 91 c4 c8 ce d2 d5 dd (only
+0xDD, 0xB2 and DMA are ever raised); the GPIO/keypad IRQ 0xCD is registered but never enabled, so the UI/keypad drivers have not
+started. The start-up (MTC: "MTC_STARTUP_TIMER", "MTC_Prod_SyncMessageSend function DSP_PRODUCT_INFO_IND", ISI messages from the
+DSP/modem side) probably waits for DSP/MDI mailbox messages (IRQs 0x8A-0x8F / 0x23 handler 0xF05E001F) that nothing sends. Next
+step: find what the MTC task waits for (message ids at the MTC task loop, strings in docs/kernel.md), then stub those DSP
+messages; after that the key matrix / power key (GENIO 0xFFD31C00) needs an input model for M6.
+
+Debug env vars: TAURUS_KTRACE, TAURUS_TIMERLOG, TAURUS_SAMPLE, TAURUS_DMALOG, TAURUS_LCDLOG, TAURUS_LCDDUMP=prefix,
+TAURUS_INTSUM, TAURUS_INTLOG, TAURUS_SEMLOG.

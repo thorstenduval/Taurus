@@ -174,3 +174,23 @@ TEST(lcd_window_and_formats) {
   l.push_rgb888(1, 1, 1);
   CHECK_EQ(l.pixel(200, 300), 0x010101u);
 }
+
+TEST(lcd_interface_commands_and_pixels) {
+  Lcd l;
+  LcdInterface li(l);
+  auto cmd = [&](u8 c) { li.write(0x20022604, 0x07600000, 4); li.write(0x20022610, c, 4); };
+  auto data = [&](u32 word, u32 nbytes) { li.write(0x20022604, 0x07640000 | (nbytes - 1), 4); li.write(0x20022610, word, 4); };
+  // window 2..3 x 4..5 via explicit bytes (big endian 16 bit pairs)
+  cmd(0x2A); data(0x03000200u, 4);
+  cmd(0x2B); data(0x05000400u, 4);
+  cmd(0x2C);
+  li.write(0x20022604, 0x87640000, 4);  // pixel stream (DMA path): 32-bit 0x00RRGGBB words
+  li.write(0x20022610, 0x00102030u, 4);
+  li.write(0x20022610, 0x00405060u, 4);
+  CHECK_EQ(l.pixel(2, 4), 0x102030u);
+  CHECK_EQ(l.pixel(3, 4), 0x405060u);
+  // panel ID read
+  cmd(0xDA);
+  CHECK_EQ(li.read(0x20022610, 4), 0xE3u);
+  CHECK(li.read(0x20022608, 4) & 8);
+}

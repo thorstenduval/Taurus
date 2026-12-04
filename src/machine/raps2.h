@@ -33,7 +33,8 @@ class Raps2 {
   Pearl pearl;   // companion ASIC, reached through the CBUS controller
   CbusController cbus{pearl};
   Intc intc;     // 0x40000000
-  Lcd lcd;       // main display framebuffer (register interface at 0x20022600 not decoded yet)
+  Lcd lcd;       // main display framebuffer
+  LcdInterface lcd_if{lcd};  // register interface at 0x20022600
   const MachineConfig config;
 
   // Loads flash.bin (OneNAND contents from offset 0). Returns false and fills *err on failure.
@@ -60,6 +61,7 @@ class Raps2 {
   // Guest memory access through the CPU's current translation (MMU on: via translate; off: physical).
   bool read_guest(u32 va, u8* out, size_t len);
   u32 read_guest32(u32 va);
+  bool write_guest8(u32 va, u8 v);
   std::string read_guest_cstr(u32 va, size_t max = 512);
 
   // Firmware log sink: every message the loaders/kernel print through their printf. Default: stdout.
@@ -73,9 +75,15 @@ class Raps2 {
  private:
   void build_memory_map();
   // Two identical one-shot timers: 0 = 0x20039280 (IRQ 0xDD), 1 = 0x20040280 (IRQ 0xB2, the 5 ms OS tick source).
-  void timer_arm(int t, u32 ticks);
-  u32 timer_remaining(int t) const;
-  u64 timer_event_[2] = {0, 0}, timer_deadline_[2] = {0, 0};
+  int64_t timer_value(int t) const;
+  void timer_set(int t, int64_t value, bool add);
+  void timer_enable(int t, bool on);
+  void dma_start(int ch);
+  u64 dma_event_[6] = {};
+  bool dma_busy_[6] = {};
+  u64 timer_event_[2] = {0, 0}, timer_t0_[2] = {0, 0};
+  int64_t timer_c0_[2] = {0, 0};
+  bool timer_enabled_[2] = {false, false};
   u64 sample_lo_ = 0, sample_hi_ = 0;
   void dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val);
   UnknownDevice* add_stub(const char* name, u32 base, u32 size);

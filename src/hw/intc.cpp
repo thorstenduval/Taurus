@@ -1,6 +1,8 @@
 #include "hw/intc.h"
 
 #include "common/log.h"
+#include <cstdio>
+#include <cstdlib>
 
 namespace taurus {
 
@@ -30,6 +32,7 @@ u32 Intc::read(u32 addr, int size) {
   if (off == 0x08) {
     for (u32 i = 0; i < kSources; ++i)
       if (en_[i] && pend_[i]) {
+        if (getenv("TAURUS_INTLOG")) printf("INTC ack %u\n", i);
         pend_[i] = false;  // reading the number acknowledges it
         update();
         return i;
