@@ -144,3 +144,35 @@ reads; we name and model blocks as the boot log demands.
 Probed phone: firmware V 03.60 (21-10-09), product code <product code>, HW version 2000, platform build
 ICPR91_09w39_RC, display "SEIKO". 64 PhoNet resources: 60 on device 0x00 (MCU), 2 on 0x7C, 2 on 0x80.
 See `device-probe.md`.
+
+## LCD interface (phys 0x20022600 = kernel 0xFFD22600) — from the kernel driver at 0xF02F97A0..0xF02FC2xx
+
+Panel: 240x320 ("SEIKO" in the real phone; the firmware also knows "SHARP"). Driver functions (MCUSW virtual addresses):
+
+| Function | Role |
+|---|---|
+| 0xF02F998C `lcd_cmd(byte)` | wait status bit 3, write status = 2 then 1, ctrl (+4) = `(cfg[4]&0x3F)<<18 \| (cfg[0]&0xF)<<20` (write command: 0x07600000 observed), data (+0x10) = command byte |
+| 0xF02F99B4 `lcd_read(&byte)` | ctrl (+4) = 0x0BB40000 (read), then reads +0x10 twice; the second read is the answer |
+| 0xF02F99CA | status (+8) = 2 |
+| 0xF02F98F0 `lcd_write_bytes(buf, n)` | parameter/pixel bytes: ctrl = base \| 1<<18 \| (n-1), then packs 4 bytes per 32-bit word into +0x10 (1 µs delay per word) |
+| 0xF02F99D4 `lcd_write_words(buf, nwords)` | same with 32-bit words (n*4 < 0x3FFFF), also writes +0x0C = 0x67 and five words from table 0xD9612684+8 to the command FIFO (+0x14) first |
+| 0xF02F9A88 / 0xF02F9AFE | variants with a 5-word descriptor written to +0x14 and a DMA path (+0x3C = length, mode 4/8/9 changes +0x0C: 0x67 / 0x47) |
+| 0xF02FB9BC | DMA update ("QVGA LCD DMA TIMEOUT!!!" at 0xF02FBA19) |
+
+Registers: +0x04 control word (direction/length), +0x08 status (bit 3 = ready; 1/2 written as reset/ack), +0x0C mode,
++0x10 data FIFO (32-bit), +0x14 command/descriptor FIFO (5 words), +0x3C DMA length.
+
+Panel identification (0xF02FC0BC..): commands 0xDA/0xDB/0xDC read ID1/ID2/ID3 into 0xD971F6EF.., printed as
+`Id1=%x, Id2=%x, Id3=%x`. An answer equal to the command byte, 0x00 or 0xFF counts as "no ID". The panel table at
+0xF07D5B34 has 16-byte records {init script A ptr, init script B ptr, ID1, ID2, display code, 0}; the fully specified
+pair is ID1=0xE3, ID2=0x91 (display code 0x41); others use 0xFF as wildcard (0x83/0xFF, 0xE3/0xFF, 0xFF/0xFF).
+The emulator answers 0xE3 / 0x91 / 0x01 (src/machine/raps2.cpp), so the driver identifies a panel.
+
+Init scripts (e.g. 0xF07D6336 / 0xF07D6304) are u16 streams: high byte = payload, low byte = type: 0x20 = command
+(0x11 sleep out, 0x36 memory access control, 0x26 and 0x3A (pixel format) with parameters 0x0140 = 320, 0x0740 ...,
+0x29 display on), 0x80 = delay (0x78 = 120 ms), 0x00 = parameter; 0xFFFF ends. Pixels are sent as 3 bytes (R, G, B)
+by the panel self-test at 0xF02FA416 (`st_lcd_test`), i.e. 18/24-bit colour.
+
+Status: the framebuffer model (src/hw/lcd.*, `Raps2::lcd`) and SDL window (`--window`, `--lcd-ppm FILE`) exist, but the
+register interface is only partially decoded and nothing drives the framebuffer yet; the kernel stalls before the
+panel init (boot waits, see STATUS.md).

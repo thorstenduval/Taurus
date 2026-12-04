@@ -4,6 +4,7 @@
 #include "check.h"
 #include "debug/printf_fmt.h"
 #include "hw/intc.h"
+#include "hw/lcd.h"
 #include "hw/onenand.h"
 #include "machine/scheduler.h"
 
@@ -146,4 +147,30 @@ TEST(intc_enable_pending_ack) {
   ic.raise(0xDD);
   ic.write(0x40000010, 0xFFFFFFFFu, 4);  // disable all
   CHECK(!line);
+}
+
+TEST(lcd_window_and_formats) {
+  Lcd l;
+  l.set_window(10, 20, 11, 21);  // 2x2
+  l.push_rgb888(1, 2, 3);
+  l.push_rgb888(4, 5, 6);
+  l.push_rgb888(7, 8, 9);
+  CHECK_EQ(l.frames(), 0u);
+  l.push_rgb888(10, 11, 12);  // last pixel of the window: cursor wraps, one frame done
+  CHECK_EQ(l.frames(), 1u);
+  CHECK_EQ(l.pixel(10, 20), 0x010203u);
+  CHECK_EQ(l.pixel(11, 20), 0x040506u);
+  CHECK_EQ(l.pixel(10, 21), 0x070809u);
+  CHECK_EQ(l.pixel(11, 21), 0x0A0B0Cu);
+  CHECK_EQ(l.pixel(0, 0), 0u);
+  l.set_window(0, 0, 0, 0);
+  l.push_rgb565(0xF800);  // pure red
+  CHECK_EQ(l.pixel(0, 0), 0xFF0000u);
+  l.push_rgb565(0x07E0);  // pure green (wraps onto the same pixel)
+  CHECK_EQ(l.pixel(0, 0), 0x00FF00u);
+  l.push_rgb666(0x3F000);  // red 6 bits all set
+  CHECK_EQ(l.pixel(0, 0) >> 16, 0xFCu);
+  l.set_window(200, 300, 999, 999);  // clamped to the panel
+  l.push_rgb888(1, 1, 1);
+  CHECK_EQ(l.pixel(200, 300), 0x010101u);
 }

@@ -74,3 +74,22 @@ M5 (first LCD frame) → M6 (input).
   Run: `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 3000000000`
 - Modem/network and the radio chips are out of scope (see memory); board photos confirm RAPS2 + Samsung K5W1G12ACK
   (MuxOneNAND+SDRAM MCP) + Pearl 4.0 are the only boot-relevant ICs.
+
+## Lead log: display (parallel to the agent's boot-wait work)
+
+- LCD register interface decoded from the kernel driver: docs/hardware.md "LCD interface". The emulator now answers the
+  panel ID reads (0xE3/0x91/0x01) so the driver identifies a panel; the panel init itself never starts yet (kernel
+  stalls earlier).
+- Added `src/hw/lcd.*` (240x320 framebuffer with a DCS-like window, RGB565/666/888 pushes, PPM writer; unit test
+  `lcd_window_and_formats`), `Raps2::lcd`, `--lcd-ppm FILE` and `--window` (SDL2 via sdl2-config; tested: opens/closes).
+  Nothing feeds the framebuffer yet: wiring the data FIFO (+0x10) / DMA (+0x3C) to `Lcd::push_*` needs the panel to be
+  initialised by the firmware first.
+
+## Agent log: boot waits
+- Cause of the ~10 s power-off: a 2 s start-up message timer (id 0x119) in the power task expired because (a) the DSP
+  semaphore HLE was too slow (20000 cycles per handshake, now 40) and (b) the real OS tick timer 0x20040280 (IRQ 0xB2,
+  5 ms) was not modelled. Details in docs/kernel.md "Start-up waits".
+- Added: 2nd OS timer (IRQ 0xB2), OneNAND cache-read cmds 0x0E/0x0C (2 pages per op), 0x20036704 done bit, ROM service
+  0x14 -> 1 (DSP0 check), debug env vars TAURUS_KTRACE / TAURUS_TIMERLOG / TAURUS_SAMPLE.
+- Now: DSP bring-up and MCUSW1 demand paging work; boot reaches ~208 M insns then panics in the power module
+  (hw_reset_generate(13) at 0xF05D98B2, table lookup id 0x4E/0x80 fails). Next: find who should have inserted that entry.

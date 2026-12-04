@@ -1,5 +1,7 @@
 #include "debug/fwhooks.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -57,6 +59,16 @@ void install_fw_hooks(Raps2& m) {
     c.set_pc(c.reg(14));
     return true;
   });
+  // Kernel trace points f0336906(module<<16, line, fn, n, [sp]=a0, [sp+4]=a1): optional (TAURUS_KTRACE=1).
+  if (std::getenv("TAURUS_KTRACE"))
+    m.cpu.add_exec_hook(0xF0336906, [&m](Arm926& c) {
+      char b[160];
+      std::snprintf(b, sizeof b, "t=%llu mod=%x line=%u fn=%08x n=%u a0=%08x a1=%08x",
+                    static_cast<unsigned long long>(m.now()), c.reg(0) >> 16, c.reg(1), c.reg(2), c.reg(3),
+                    m.read_guest32(c.reg(13)), m.read_guest32(c.reg(13) + 4));
+      m.fw_log("KT", b);
+      return false;
+    });
   if (code_matches(m, kAdaPrintf, 0xA1200 + 0x1908, 32)) add_printf_hook(m, kAdaPrintf, "ADA");
   else TLOG(log::Cat::fw, log::Level::Warn, "ADA printf hook not installed: code mismatch");
 

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 
@@ -20,6 +22,11 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
     std::fflush(stdout);
   };
   build_memory_map();
+  if (const char* e = std::getenv("TAURUS_SAMPLE")) {  // "lo:hi" instruction-count window: print pc after each slice
+    sample_lo_ = std::strtoull(e, nullptr, 0);
+    const char* c = std::strchr(e, ':');
+    sample_hi_ = c ? std::strtoull(c + 1, nullptr, 0) : ~0ull;
+  }
 }
 
 UnknownDevice* Raps2::add_stub(const char* name, u32 base, u32 size) {
@@ -38,24 +45,28 @@ UnknownDevice* Raps2::stub(const std::string& name) {
 
 void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
   if (addr < 0x20038B04 || addr > 0x20038B18 || (addr & 3) || val != 0xFFFFFFFFu) return;
-  sched.schedule(20000, [dev, addr] { dev->preset(addr, 1); });
+  sched.schedule(40, [dev, addr] { dev->preset(addr, 1); });
 }
 
 // One-shot OS timer (0x200392A4): the kernel writes a countdown in 38.4 MHz ticks (MCU 299.52 MHz = 7.8 cycles per tick);
 // IRQ 0xDD fires at zero and the register reads back the remaining ticks.
-void Raps2::timer_arm(u32 ticks) {
-  if (timer_event_) sched.cancel(timer_event_);
-  timer_deadline_ = now() + static_cast<u64>(ticks) * 78 / 10;
-  timer_event_ = sched.schedule(static_cast<u64>(ticks) * 78 / 10 + 1, [this] {
-    timer_event_ = 0;
-    intc.raise(0xDD);
+void Raps2::timer_arm(int t, u32 ticks) {
+  static const u32 irq[2] = {0xDD, 0xB2};
+  if (std::getenv("TAURUS_TIMERLOG"))
+    std::printf("TIMER%d arm now=%llu ticks=%d (%.3f ms) pc=%08x\n", t, static_cast<unsigned long long>(now()),
+                static_cast<int>(ticks), static_cast<int>(ticks) / 38400.0, cpu.pc());
+  if (timer_event_[t]) sched.cancel(timer_event_[t]);
+  timer_deadline_[t] = now() + static_cast<u64>(ticks) * 78 / 10;
+  timer_event_[t] = sched.schedule(static_cast<u64>(ticks) * 78 / 10 + 1, [this, t] {
+    timer_event_[t] = 0;
+    intc.raise(irq[t]);
   });
 }
 
-u32 Raps2::timer_remaining() const {
-  if (!timer_event_) return 0;
-  u64 t = now();
-  return t >= timer_deadline_ ? 0 : static_cast<u32>((timer_deadline_ - t) * 10 / 78);
+u32 Raps2::timer_remaining(int t) const {
+  if (!timer_event_[t]) return 0;
+  u64 n = now();
+  return n >= timer_deadline_[t] ? 0 : static_cast<u32>((timer_deadline_[t] - n) * 10 / 78);
 }
 
 void Raps2::build_memory_map() {
@@ -71,6 +82,18 @@ void Raps2::build_memory_map() {
   // Status bit 3 = ready: the driver spins on it before and after every transfer. Always ready (no device behind it
   // yet: probably the LCD module's serial/parallel interface).
   p2->override_read_fn(0x20022608, [](u32 stored) { return stored | 0x8; });
+  // 0x20022610: LCD data FIFO. After a read command (0xDA/0xDB/0xDC = panel ID1/2/3, see kernel 0xF02FC134) the
+  // driver reads the answer here. Without a panel the echo of the command byte comes back, which the driver treats
+  // as "no ID". Answer like a real panel; the firmware's panel table (0xF07D5B34) holds {ID1, ID2} -> init script
+  // records, e.g. {0xE3, 0x91} -> display code 0x41.
+  p2->override_read_fn(0x20022610, [](u32 stored) {
+    switch (stored & 0xFF) {
+      case 0xDA: return 0xE3u;
+      case 0xDB: return 0x91u;
+      case 0xDC: return 0x01u;
+      default: return stored;
+    }
+  });
   UnknownDevice* p3 = add_stub("per-20030000", 0x20030000, 0xA000);
   // 0x20039B4C: serial-transfer control (ADA 0x692..0x734 writes 0x9480/0xF480 words and waits for bit 4).
   // Bit 4 = transfer done: report done immediately.
@@ -96,15 +119,25 @@ void Raps2::build_memory_map() {
   // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
-    if (addr == 0x200392A4) timer_arm(val);
+    if (addr == 0x200392A4) timer_arm(0, val);
     // 0x200392A8: the kernel's next deadline (ticks from now; observed 2 s, 6 s, 10 s values). Negative = already late.
-    if (addr == 0x200392A8) timer_arm(static_cast<int32_t>(val) < 0 ? 1u : val);
+    if (addr == 0x200392A8) timer_arm(0, static_cast<int32_t>(val) < 0 ? 1u : val);
   };
-  p3->override_read_fn(0x200392A4, [this](u32) { return timer_remaining(); });
+  p3->override_read_fn(0x200392A4, [this](u32) { return timer_remaining(0); });
   // 0x20030910: status of a peripheral at 0x20030900 (kernel init 0xF0600980: writes +0x24 = 0x8080, then spins on
   // bit 0). Unknown device; report ready.
   p3->override_read_fn(0x20030910, [](u32 stored) { return stored | 1; });
-  add_stub("per-20040000", 0x20040000, 0x3000);
+  // 0x20036704: kernel 0xF02431A2 writes 2 and spins until bit 2 is set (PLL/clock-unit "done" bit). Report done.
+  p3->override_read_fn(0x20036704, [](u32 stored) { return stored | 4; });
+  UnknownDevice* p4 = add_stub("per-20040000", 0x20040000, 0x3000);
+  // 0x20040280: second one-shot timer, same layout as 0x20039280 (+4 enable, +0x24 countdown, +0x28 adjust), IRQ 0xB2.
+  // Kernel code 0xF05EA6F0: the 5 ms OS tick that drives the message timers (f0466b30). Without it no kernel timeout
+  // (start-up waits, power-key timers) ever fires correctly.
+  p4->on_write = [this](u32 addr, u32 val) {
+    if (addr == 0x200402A4) timer_arm(1, val);
+    if (addr == 0x200402A8) timer_arm(1, static_cast<int32_t>(val) < 0 ? 1u : val);
+  };
+  p4->override_read_fn(0x200402A4, [this](u32) { return timer_remaining(1); });
   add_stub("xti-20050000", 0x20050000, 0x3000);
   cbus.set_pc_provider([this] { return cpu.pc(); });
   bus.map_mmio(0x20038800, 0x100, &cbus, "cbus");
@@ -184,6 +217,8 @@ Raps2::Stop Raps2::run(u64 max_insns) {
                   cpu.thumb() ? bus.read16(pc) : bus.read32(pc));
     }
     int n = cpu.run(static_cast<int>(budget));
+    if (sample_lo_ && cpu.instr_count() >= sample_lo_ && cpu.instr_count() <= sample_hi_)
+      std::printf("SAMPLE %08x\n", cpu.pc());
     executed += static_cast<u64>(n);
     if (n >= 64 && !trace_pc) {
       auto h = cpu.pc_history();

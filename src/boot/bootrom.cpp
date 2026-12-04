@@ -90,9 +90,11 @@ void install(Raps2& m) {
     m.bus.read_block(c.reg(0), d, 16);
     u32 func = d[14] | (d[15] << 8);
     u32 a0 = m.read_guest32(c.reg(1)), a1 = m.read_guest32(c.reg(1) + 4), a2 = m.read_guest32(c.reg(1) + 8);
-    TLOG(Cat::boot, Level::Info, "ROM service (args by pointer): func 0x%02x args=%08x %08x %08x lr=%08x -> r0=0", func, a0,
-         a1, a2, c.reg(14));
-    c.set_reg(0, 0);
+    // func 0x14 = "verify/authenticate image" (kernel DSP0 load, MCUSW 0xF05E0140 wants 1 = OK); everything else 0.
+    u32 ret = func == 0x14 ? 1 : 0;
+    TLOG(Cat::boot, Level::Info, "ROM service (args by pointer): func 0x%02x args=%08x %08x %08x lr=%08x -> r0=%u", func, a0,
+         a1, a2, c.reg(14), ret);
+    c.set_reg(0, ret);
     c.set_pc(c.reg(14));
     return true;
   });

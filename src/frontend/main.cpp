@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 
+#ifdef TAURUS_SDL
+#include <SDL.h>
+#endif
 #include "common/log.h"
 #include "machine/raps2.h"
 
@@ -26,6 +29,8 @@ void usage() {
                "  --probe: print r0-r3, sp, lr every time ADDR is reached (debug aid, max 200 hits each)\n"
                "  --hw-verbose NAME: log every access of stub devices whose name contains NAME (not only the first)\n"
                "  --break: stop when ADDR is reached; --dump: hex dump guest memory when the run stops\n"
+               "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
+               "  --window: show the display in an SDL window (if built with SDL2); runs until closed or --max-insns\n"
                "  --log: comma separated categories (cpu,mmu,bus,intc,onenand,boot,hw,fw,all,none); default hw,boot\n");
 }
 }  // namespace
@@ -34,7 +39,8 @@ int main(int argc, char** argv) {
   std::string flash, flash_save, logs = "hw,boot";
   unsigned sdram_mb = 64;
   unsigned long long max_insns = 0;
-  bool trace_pc = false;
+  bool trace_pc = false, window = false;
+  std::string lcd_ppm;
   std::vector<std::string> peeks;
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
   unsigned long break_addr = 0;
@@ -51,6 +57,8 @@ int main(int argc, char** argv) {
     else if (a == "--max-insns") max_insns = std::strtoull(need("--max-insns"), nullptr, 0);
     else if (a == "--log") logs = need("--log");
     else if (a == "--trace-pc") trace_pc = true;
+    else if (a == "--lcd-ppm") lcd_ppm = need("--lcd-ppm");
+    else if (a == "--window") window = true;
     else if (a == "--peek") peeks.push_back(need("--peek"));
     else if (a == "--probe") probes.push_back(std::strtoul(need("--probe"), nullptr, 16));
     else if (a == "--break") { break_addr = std::strtoul(need("--break"), nullptr, 16); have_break = true; }
@@ -112,7 +120,43 @@ int main(int argc, char** argv) {
   std::signal(SIGINT, on_sigint);
 
   std::printf("taurus: starting at pc=0x%08x, sdram %u MB\n", m.cpu.pc(), sdram_mb);
-  auto why = m.run(max_insns);
+  taurus::Raps2::Stop why = taurus::Raps2::Stop::MaxInsns;
+#ifdef TAURUS_SDL
+  if (window) {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+    const int scale = 2;
+    SDL_Window* win = SDL_CreateWindow("Taurus - Nokia X3-00", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                       taurus::Lcd::kWidth * scale, taurus::Lcd::kHeight * scale, 0);
+    SDL_Renderer* ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : nullptr;
+    SDL_Texture* tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                               taurus::Lcd::kWidth, taurus::Lcd::kHeight) : nullptr;
+    if (!tex) { std::fprintf(stderr, "SDL window: %s\n", SDL_GetError()); return 1; }
+    unsigned long long done = 0;
+    bool quit = false;
+    while (!quit) {
+      SDL_Event ev;
+      while (SDL_PollEvent(&ev))
+        if (ev.type == SDL_QUIT) quit = true;
+      unsigned long long slice = 2000000;  // ~1/150 s of guest time per frame; present at the host refresh rate
+      if (max_insns && done + slice > max_insns) slice = max_insns - done;
+      if (slice == 0) break;
+      why = m.run(slice);
+      done += slice;
+      SDL_UpdateTexture(tex, nullptr, m.lcd.pixels(), taurus::Lcd::kWidth * 4);
+      SDL_RenderClear(ren);
+      SDL_RenderCopy(ren, tex, nullptr, nullptr);
+      SDL_RenderPresent(ren);
+      if (why != taurus::Raps2::Stop::MaxInsns) break;  // fatal / idle / spin: leave the last frame up for a moment
+    }
+    if (why != taurus::Raps2::Stop::MaxInsns) SDL_Delay(1500);
+    SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
+  } else
+#endif
+  {
+    if (window) std::fprintf(stderr, "built without SDL2: --window ignored\n");
+    why = m.run(max_insns);
+  }
+  if (!lcd_ppm.empty() && m.lcd.save_ppm(lcd_ppm)) std::printf("display saved to %s\n", lcd_ppm.c_str());
   const char* reason = "?";
   switch (why) {
     case taurus::Raps2::Stop::MaxInsns: reason = "instruction limit reached"; break;

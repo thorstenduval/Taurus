@@ -179,21 +179,34 @@ void OneNand::execute(u16 cmd) {
   size_t pidx = static_cast<size_t>(blk) * kPagesPerBlock + page;
   TLOG(Cat::onenand, Level::Debug, "cmd 0x%04x blk=%u page=%u bsa=%u bsc=%u fsa=%u", cmd, blk, page, bsa, bsc, fsa);
   switch (cmd) {
+    case 0x000C:    // (cache read end, same treatment)
+    case 0x000E:    // cache-read load issued by the kernel's XSR driver (MCUSW 0xF02023EC): treated as a plain load
     case 0x0000:    // load main + spare into the buffer RAM
     case 0x0013: {  // load spare only
       if (blk >= kBlocks) { status_ = 0x0400; complete(INT_READ); return; }
+      // 0x000E/0x000C = cache read (kernel XSR driver, MCUSW 0xF02023EC), 4 KB per operation: FPA names the second
+      // page. The page before it lands in the selected DataRAM and FPA itself in the other one (empirical: with
+      // this order the paged MCUSW1 code matches the flash image, ctors start at function entries).
+      const bool cache = cmd == 0x000E || cmd == 0x000C;
+      for (int pass = 0; pass < (cache ? 2 : 1); ++pass) {
+        u32 pbsa = pass ? (bsa ^ 4) : bsa;
+        size_t pi = cache ? pidx - 1 + static_cast<size_t>(pass) : pidx;
+        if (cache && page == 0 && pass == 0) continue;
+        if (pi >= static_cast<size_t>(kBlocks) * kPagesPerBlock) break;
+        u8* mdst = buffer_main(pbsa);
+        u8* sdst = buffer_spare(pbsa);
+        for (u32 s = 0; s < nsec; ++s) {
+          u32 src_sec = fsa + s;
+          if (src_sec >= 4) break;
+          if (cmd != 0x0013 && mdst) {
+            if (pbsa == 0 && s >= 2) break;  // BootRAM holds 2 sectors
+            std::memcpy(mdst + s * 512, main_.data() + pi * kPageSize + src_sec * 512, 512);
+          }
+          if (sdst) std::memcpy(sdst + s * 16, spare_.data() + pi * kSpareSize + src_sec * 16, 16);
+        }
+      }
       u8* mdst = buffer_main(bsa);
       u8* sdst = buffer_spare(bsa);
-      for (u32 s = 0; s < nsec; ++s) {
-        u32 src_sec = fsa + s;
-        if (src_sec >= 4) break;
-        if (cmd == 0x0000 && mdst) {
-          if (bsa == 0 && s >= 2) break;  // BootRAM holds 2 sectors
-          std::memcpy(mdst + s * 512, main_.data() + pidx * kPageSize + src_sec * 512, 512);
-        }
-        if (sdst)
-          std::memcpy(sdst + s * 16, spare_.data() + pidx * kSpareSize + src_sec * 16, 16);
-      }
       if (cmd == 0x0013 || !mdst)
         if (!sdst && log::first_time(0xA000 + cmd)) TLOG(Cat::onenand, Level::Warn, "load into unsupported buffer bsa=%u", bsa);
       complete(INT_READ);

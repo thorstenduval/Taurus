@@ -26,6 +26,7 @@ add_library(taurus_core STATIC
   src/hw/unknown.cpp
   src/hw/cbus.cpp
   src/hw/intc.cpp
+  src/hw/lcd.cpp
   src/debug/printf_fmt.cpp
   src/debug/fwhooks.cpp
   src/boot/bootrom.cpp
@@ -36,6 +37,19 @@ target_include_directories(taurus_core PUBLIC src)
 
 add_executable(taurus src/frontend/main.cpp)
 target_link_libraries(taurus PRIVATE taurus_core)
+
+# Optional SDL2 window (--window). Found via sdl2-config (MacPorts/Homebrew/Linux).
+find_program(SDL2_CONFIG sdl2-config)
+if(SDL2_CONFIG)
+  execute_process(COMMAND ${SDL2_CONFIG} --cflags OUTPUT_VARIABLE SDL2_CFLAGS OUTPUT_STRIP_TRAILING_WHITESPACE)
+  execute_process(COMMAND ${SDL2_CONFIG} --libs OUTPUT_VARIABLE SDL2_LIBS OUTPUT_STRIP_TRAILING_WHITESPACE)
+  separate_arguments(SDL2_CFLAGS_LIST UNIX_COMMAND "${SDL2_CFLAGS}")
+  separate_arguments(SDL2_LIBS_LIST UNIX_COMMAND "${SDL2_LIBS}")
+  target_compile_definitions(taurus PRIVATE TAURUS_SDL=1)
+  target_compile_options(taurus PRIVATE ${SDL2_CFLAGS_LIST})
+  target_link_libraries(taurus PRIVATE ${SDL2_LIBS_LIST})
+  message(STATUS "SDL2 window enabled")
+endif()
 
 enable_testing()
 add_subdirectory(tests)

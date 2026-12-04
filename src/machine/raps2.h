@@ -8,6 +8,7 @@
 #include "cpu/arm926.h"
 #include "hw/cbus.h"
 #include "hw/intc.h"
+#include "hw/lcd.h"
 #include "hw/onenand.h"
 #include "hw/unknown.h"
 #include "machine/scheduler.h"
@@ -32,6 +33,7 @@ class Raps2 {
   Pearl pearl;   // companion ASIC, reached through the CBUS controller
   CbusController cbus{pearl};
   Intc intc;     // 0x40000000
+  Lcd lcd;       // main display framebuffer (register interface at 0x20022600 not decoded yet)
   const MachineConfig config;
 
   // Loads flash.bin (OneNAND contents from offset 0). Returns false and fills *err on failure.
@@ -70,9 +72,11 @@ class Raps2 {
 
  private:
   void build_memory_map();
-  void timer_arm(u32 ticks);
-  u32 timer_remaining() const;
-  u64 timer_event_ = 0, timer_deadline_ = 0;
+  // Two identical one-shot timers: 0 = 0x20039280 (IRQ 0xDD), 1 = 0x20040280 (IRQ 0xB2, the 5 ms OS tick source).
+  void timer_arm(int t, u32 ticks);
+  u32 timer_remaining(int t) const;
+  u64 timer_event_[2] = {0, 0}, timer_deadline_[2] = {0, 0};
+  u64 sample_lo_ = 0, sample_hi_ = 0;
   void dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val);
   UnknownDevice* add_stub(const char* name, u32 base, u32 size);
 
