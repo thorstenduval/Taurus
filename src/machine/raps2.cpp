@@ -97,8 +97,13 @@ void Raps2::build_memory_map() {
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
     if (addr == 0x200392A4) timer_arm(val);
+    // 0x200392A8: the kernel's next deadline (ticks from now; observed 2 s, 6 s, 10 s values). Negative = already late.
+    if (addr == 0x200392A8) timer_arm(static_cast<int32_t>(val) < 0 ? 1u : val);
   };
   p3->override_read_fn(0x200392A4, [this](u32) { return timer_remaining(); });
+  // 0x20030910: status of a peripheral at 0x20030900 (kernel init 0xF0600980: writes +0x24 = 0x8080, then spins on
+  // bit 0). Unknown device; report ready.
+  p3->override_read_fn(0x20030910, [](u32 stored) { return stored | 1; });
   add_stub("per-20040000", 0x20040000, 0x3000);
   add_stub("xti-20050000", 0x20050000, 0x3000);
   cbus.set_pc_provider([this] { return cpu.pc(); });

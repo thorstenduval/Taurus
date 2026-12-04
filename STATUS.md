@@ -60,8 +60,17 @@ M5 (first LCD frame) → M6 (input).
     header sectors (page 0 sector 0 of its first, 3rd and 5th block): u32 +0 in 1..100, u32 +8 in 1..8 (unit
     multiple), u32 +0x10 = "XSR3" (0x33525358); checked by the mount scan 0xF0207E70.
   * RESULT: the storage/BML step passes. The kernel no longer asserts and runs the full 3 G instructions.
-- Now (M4 continues): the kernel polls bit 0 of 0x20030910 (peripheral block 0x20030900; init code at 0xF0600980:
-  +0x24=0x8080, wait +0x10 bit0) forever. Model that device (or return ready) and continue; then find the next
-  hardware wait. Run: `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 3000000000`.
+- 0x20030910 bit 0 ("ready") answered; the OS timer also arms from writes to 0x200392A8 (kernel deadlines 2/6/10 s,
+  ticks of 38.4 MHz, negative = late), reads of 0x200392A4 give the remaining ticks.
+- RESULT (2026-12-04): THE OS RESPONDS. The kernel boots, starts its tasks, services timer IRQ 0xDD (handler 0xF05DF51F),
+  idles in WFI between deadlines, and after ~10 s of emulated time (3.05 G cycles, 62 M instructions) a task at
+  0xF05DB424 (entered from the scheduler, lr 0xF0571EAB) ends in the halt/power-off sequence 0xF0705944 +
+  0xF0705A1C + `b .` (same sequence as hw_reset_generate). Looks like a start-up watchdog: it polls the time
+  (0xF0475584 = coarse 32 kHz counter based) and shuts down when the boot did not finish in time.
+- Next: find which start-up condition the other tasks are waiting for (every task blocks; the CPU idles) - likely
+  DSP/MDI mailbox "ready" messages (IRQs 0x8A-0x8F, semaphores 0x20038B04..), Pearl/CBUS events, the printf channel at
+  0x201EC000 (kernel messages "LCD Tear pin LOW..." appear there), GPIO 0xCD. Candidates to check first: which
+  IRQ sources the kernel enables vs. which we ever raise (enabled: 0x2C, 0x2D, 0x75, 0xB2, 0xD5, 0xDD).
+  Run: `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 3000000000`
 - Modem/network and the radio chips are out of scope (see memory); board photos confirm RAPS2 + Samsung K5W1G12ACK
   (MuxOneNAND+SDRAM MCP) + Pearl 4.0 are the only boot-relevant ICs.
