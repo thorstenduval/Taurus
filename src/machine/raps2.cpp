@@ -41,6 +41,12 @@ void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
   sched.schedule(20000, [dev, addr] { dev->preset(addr, 1); });
 }
 
+void Raps2::tick_event() {
+  u32 period = stub("per-20030000")->stored(0x2003928C) + 1;
+  intc.raise(0xDD);
+  sched.schedule(static_cast<u64>(period) * 78 / 10, [this] { tick_event(); });
+}
+
 void Raps2::build_memory_map() {
   nand.set_pc_provider([this] { return cpu.pc(); });
   bus.map_mmio(0x00000000, 0x00020000, &nand, "onenand-cs0");
@@ -74,13 +80,24 @@ void Raps2::build_memory_map() {
   // 0x20038B04..B18: MCU/DSP semaphore registers (6 words). The kernel writes -1 to mark one "not ready" and then
   // spins until its value is >= 1 (MCUSW 0xF05EB640); the DSP side sets them when its boot code is up. We have no
   // DSP, so HLE the DSP: shortly after the MCU writes -1 the register becomes 1 (see docs/hardware.md).
-  p3->on_write = [this, p3](u32 addr, u32 val) { dsp_semaphore_written(p3, addr, val); };
+  // 0x20039280: OS tick timer (kernel init at MCUSW 0xF05DF67E: +0x0C = 0x493 period, +0x10 = 0xE0000000 control).
+  // The period counts the same 38.4 MHz clock as the counter at 0x20039480 (0x493+1 = one 32.768 kHz period).
+  // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
+  p3->on_write = [this, p3](u32 addr, u32 val) {
+    dsp_semaphore_written(p3, addr, val);
+    if (addr == 0x20039290 && val != 0 && !tick_running_) {
+      tick_running_ = true;
+      tick_event();
+    }
+  };
   add_stub("per-20040000", 0x20040000, 0x3000);
   add_stub("xti-20050000", 0x20050000, 0x3000);
   cbus.set_pc_provider([this] { return cpu.pc(); });
   bus.map_mmio(0x20038800, 0x100, &cbus, "cbus");
   add_stub("io-20100000", 0x20100000, 0x100000);
-  add_stub("intc-40000000", 0x40000000, 0x1000);
+  intc.set_pc_provider([this] { return cpu.pc(); });
+  intc.on_irq_line = [this](bool l) { cpu.set_irq(l); };
+  bus.map_mmio(0x40000000, 0x1000, &intc, "intc");
   // The boot ROM at 0xFFFF0000 is mapped by boot::install().
 }
 

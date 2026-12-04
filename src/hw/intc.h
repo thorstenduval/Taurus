@@ -1,0 +1,37 @@
+#pragma once
+// Interrupt controller at 0x40000000 (register semantics inferred from the kernel driver, docs/kernel.md).
+//   +0x04 enable  +0x08 read: lowest pending+enabled source (0xFFFFFFFF if none), reading acknowledges it
+//   +0x0C write n: enable source n   +0x10 write n: disable source n (0xFFFFFFFF = all)
+//   +0x20 select source   +0x24 config of selected   +0x2C status (pending) of selected
+//   +0x90 non-zero: IRQ entry returns at once (treated as "masked")
+// Everything else behaves as a stored register and is logged like the unknown-I/O stubs.
+#include <functional>
+
+#include "hw/unknown.h"
+
+namespace taurus {
+
+class Intc : public UnknownDevice {
+ public:
+  static constexpr u32 kBase = 0x40000000, kSources = 256;
+  Intc() : UnknownDevice("intc-40000000") {}
+
+  u32 read(u32 addr, int size) override;
+  void write(u32 addr, u32 val, int size) override;
+
+  // Device side: assert source n (edge: stays pending until the CPU acknowledges by reading +0x08).
+  void raise(u32 n);
+  bool irq_line() const;
+  bool enabled(u32 n) const { return n < kSources && en_[n]; }
+  bool pending(u32 n) const { return n < kSources && pend_[n]; }
+
+  std::function<void(bool)> on_irq_line;  // called when the line level changes
+
+ private:
+  void update();
+  bool en_[kSources] = {}, pend_[kSources] = {};
+  u32 cfg_[kSources] = {}, sel_ = 0;
+  bool line_ = false;
+};
+
+}  // namespace taurus

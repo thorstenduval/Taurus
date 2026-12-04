@@ -440,3 +440,21 @@ TEST(mmu_abort_leaves_base_and_registers_unchanged) {
   CHECK_EQ(s.cpu.banked_reg(MODE_SYS, 2), 0x22);
   CHECK_EQ(s.cpu.banked_reg(MODE_SYS, 3), 0x33);
 }
+
+// The two instructions after an MMU-enabling MCR were already fetched with the old (physical) translation.
+TEST(mmu_enable_pipeline_skew) {
+  M s;
+  s.section(0, 0x100, 3);   // after enabling, VA 0x00000000.. -> HI (physical 0x10000000)
+  s.cpu.cp15_write(0, 2, 0, 0, TT);
+  s.cpu.cp15_write(0, 3, 0, 0, 1);
+  // Physical code: mcr c1 (MMU on); mov r5,#1; mov r6,#2; mov r7,#3
+  s.put(CODE, {0xEE010F10 /* mcr p15,0,r0,c1,c0,0 */, 0xE3A05001, 0xE3A06002, 0xE3A07003});
+  // Code seen through the new mapping at the same VA
+  s.bus.write32(HI + CODE + 12, 0xE3A07009 /* mov r7,#9 */);
+  s.bus.write32(HI + CODE + 8, 0xE3A06008);
+  s.cpu.set_reg(0, s.cpu.c1() | 1);
+  s.cpu.set_pc(CODE);
+  s.cpu.run(4);
+  CHECK_EQ(s.r(5), 1); CHECK_EQ(s.r(6), 2);  // old translation for the two instructions after the MCR
+  CHECK_EQ(s.r(7), 9);                        // new translation afterwards
+}

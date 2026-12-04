@@ -25,6 +25,7 @@ add_library(taurus_core STATIC
   src/hw/onenand.cpp
   src/hw/unknown.cpp
   src/hw/cbus.cpp
+  src/hw/intc.cpp
   src/debug/printf_fmt.cpp
   src/debug/fwhooks.cpp
   src/boot/bootrom.cpp

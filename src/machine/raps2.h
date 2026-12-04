@@ -7,6 +7,7 @@
 
 #include "cpu/arm926.h"
 #include "hw/cbus.h"
+#include "hw/intc.h"
 #include "hw/onenand.h"
 #include "hw/unknown.h"
 #include "machine/scheduler.h"
@@ -30,6 +31,7 @@ class Raps2 {
   OneNand nand;  // CS0 at 0x00000000
   Pearl pearl;   // companion ASIC, reached through the CBUS controller
   CbusController cbus{pearl};
+  Intc intc;     // 0x40000000
   const MachineConfig config;
 
   // Loads flash.bin (OneNAND contents from offset 0). Returns false and fills *err on failure.
@@ -68,6 +70,8 @@ class Raps2 {
 
  private:
   void build_memory_map();
+  void tick_event();
+  bool tick_running_ = false;
   void dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val);
   UnknownDevice* add_stub(const char* name, u32 base, u32 size);
 

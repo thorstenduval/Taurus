@@ -45,6 +45,18 @@ void add_printf_hook(Raps2& m, u32 addr, const char* tag) {
 }  // namespace
 
 void install_fw_hooks(Raps2& m) {
+  // Kernel trace function (virtual address; only reached once the kernel runs with its MMU on).
+  m.cpu.add_exec_hook(kKernelTrace, [&m](Arm926& c) {
+    u32 regs[4] = {c.reg(0), c.reg(1), c.reg(2), c.reg(3)};
+    u32 sp = c.reg(13);
+    ArgStream args(regs, 2, [&m, sp](u32 off) { return m.read_guest32(sp + off); });
+    std::string fmt = m.read_guest_cstr(regs[1]);
+    if (fmt.empty()) return false;
+    emit(m, "K", format_printf(fmt, args, [&m](u32 a) { return m.read_guest_cstr(a); }));
+    c.set_reg(0, 0);
+    c.set_pc(c.reg(14));
+    return true;
+  });
   if (code_matches(m, kAdaPrintf, 0xA1200 + 0x1908, 32)) add_printf_hook(m, kAdaPrintf, "ADA");
   else TLOG(log::Cat::fw, log::Level::Warn, "ADA printf hook not installed: code mismatch");
 

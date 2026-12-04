@@ -1,0 +1,149 @@
+// Device model tests: OneNAND, printf formatter, scheduler, interrupt controller.
+#include <cstring>
+
+#include "check.h"
+#include "debug/printf_fmt.h"
+#include "hw/intc.h"
+#include "hw/onenand.h"
+#include "machine/scheduler.h"
+
+using namespace taurus;
+
+namespace {
+void w16(OneNand& n, u32 off, u16 v) { n.write(off, v, 2); }
+u16 r16(OneNand& n, u32 off) { return static_cast<u16>(n.read(off, 2)); }
+
+// Load page `page` of block `blk` into DataRAM0 (start buffer 0x0800 = BSA 8, 4 sectors).
+void load_page(OneNand& n, u32 blk, u32 page) {
+  w16(n, OneNand::REG_SA1, static_cast<u16>(blk));
+  w16(n, OneNand::REG_SA1 + 2, 0);
+  w16(n, OneNand::REG_SA8, static_cast<u16>(page << 2));
+  w16(n, OneNand::REG_START_BUF, 0x0800);
+  w16(n, OneNand::REG_INT, 0);
+  w16(n, OneNand::REG_CMD, 0x0000);
+}
+
+std::string fmt(const std::string& f, std::initializer_list<u32> args) {
+  u32 regs[4] = {0, 0, 0, 0};
+  std::vector<u32> a(args);
+  size_t i = 0;
+  dbg::ArgStream s(regs, 4, [&](u32 off) { (void)off; return i < a.size() ? a[i++] : 0u; });
+  return dbg::format_printf(f, s, [](u32) { return std::string("str"); });
+}
+}  // namespace
+
+TEST(onenand_ids) {
+  OneNand n;
+  CHECK_EQ(r16(n, OneNand::REG_MFR), 0x00EC);
+  CHECK_EQ(r16(n, OneNand::REG_DEV), 0x0030);
+  CHECK_EQ(r16(n, OneNand::REG_DBUF_SIZE), 0x0800);
+  CHECK_EQ(n.read(OneNand::REG_MFR, 4), 0x003000ECu);
+}
+
+TEST(onenand_load_page_and_interrupt) {
+  OneNand n;
+  u8 img[0x20000 + 8192];
+  for (size_t i = 0; i < sizeof img; ++i) img[i] = static_cast<u8>(i * 7 + (i >> 8));
+  n.load_image(img, sizeof img, 0);
+  load_page(n, 1, 2);  // flash offset 0x20000 + 2*2048
+  CHECK_EQ(r16(n, OneNand::REG_INT) & 0x8080, 0x8080);
+  CHECK_EQ(r16(n, OneNand::REG_STATUS), 0);
+  CHECK_EQ(r16(n, OneNand::REG_ECC_STATUS), 0);
+  size_t off = 0x20000 + 2 * 2048;
+  CHECK_EQ(r16(n, 0x400), img[off] | (img[off + 1] << 8));
+  CHECK_EQ(n.read(0x400 + 2044, 4), static_cast<u32>(img[off + 2044]) | (img[off + 2045] << 8) | (img[off + 2046] << 16) |
+                                        (static_cast<u32>(img[off + 2047]) << 24));
+  w16(n, OneNand::REG_INT, 0);  // clears
+  CHECK_EQ(r16(n, OneNand::REG_INT), 0);
+}
+
+TEST(onenand_program_and_erase) {
+  OneNand n;
+  // Blank flash reads 0xFF.
+  load_page(n, 3, 0);
+  CHECK_EQ(r16(n, 0x400), 0xFFFF);
+  // Fill DataRAM0 and program page 0 of block 3.
+  for (u32 i = 0; i < 2048; i += 2) w16(n, 0x400 + i, 0xA55A);
+  w16(n, OneNand::REG_SA1, 3);
+  w16(n, OneNand::REG_SA8, 0);
+  w16(n, OneNand::REG_START_BUF, 0x0800);
+  w16(n, OneNand::REG_INT, 0);
+  w16(n, OneNand::REG_CMD, 0x0080);
+  CHECK(r16(n, OneNand::REG_INT) & OneNand::INT_WRITE);
+  CHECK_EQ(n.main_data()[3 * OneNand::kBlockSize], 0x5A);
+  // Programming can only clear bits.
+  for (u32 i = 0; i < 2048; i += 2) w16(n, 0x400 + i, 0xFF0F);
+  w16(n, OneNand::REG_INT, 0);
+  w16(n, OneNand::REG_CMD, 0x0080);
+  CHECK_EQ(n.main_data()[3 * OneNand::kBlockSize], 0x0A);
+  CHECK_EQ(n.main_data()[3 * OneNand::kBlockSize + 1], 0xA5);
+  // Erase the block.
+  w16(n, OneNand::REG_INT, 0);
+  w16(n, OneNand::REG_CMD, 0x0094);
+  CHECK(r16(n, OneNand::REG_INT) & OneNand::INT_ERASE);
+  CHECK_EQ(n.main_data()[3 * OneNand::kBlockSize], 0xFF);
+}
+
+TEST(onenand_spare_and_reset) {
+  OneNand n;
+  n.spare_data()[(2 * 64 + 1) * OneNand::kSpareSize + 5] = 0x42;  // block 2 page 1 spare byte 5
+  w16(n, OneNand::REG_SA1, 2);
+  w16(n, OneNand::REG_SA8, 1 << 2);
+  w16(n, OneNand::REG_START_BUF, 0x0801);
+  w16(n, OneNand::REG_INT, 0);
+  w16(n, OneNand::REG_CMD, 0x0013);  // load spare
+  CHECK_EQ(n.read(0x10020 + 4, 2) >> 8, 0x42);
+  w16(n, OneNand::REG_CMD, 0x00F0);
+  CHECK(r16(n, OneNand::REG_INT) & OneNand::INT_RESET);
+}
+
+TEST(printf_formatter) {
+  CHECK(fmt("a%db", {5}) == "a5b");
+  CHECK(fmt("%08X|%x|%X", {0xBEEF, 0xff, 0xab}) == "0000BEEF|ff|AB");
+  CHECK(fmt("%d %i %u", {static_cast<u32>(-3), 7, 0xFFFFFFFFu}) == "-3 7 4294967295");
+  CHECK(fmt("%5d|%-5d|%05d", {42, 42, 42}) == "   42|42   |00042");
+  CHECK(fmt("%s %c %%", {1, 'z'}) == "str z %");
+  CHECK(fmt("%p", {0x10}) == "0x10");
+  CHECK(fmt("%lu %lx", {10, 255}) == "10 ff");
+  CHECK(fmt("%3sX", {1}) == "strX");
+  // doubles use an even register pair: with first_reg = 1, %lf skips r1 and takes r2:r3
+  u32 regs[4] = {0, 0xDEAD, 0, 0x3FF80000};  // 1.5
+  dbg::ArgStream s(regs, 1, [](u32) { return 0u; });
+  CHECK(dbg::format_printf("%.2lf", s, [](u32) { return std::string(); }) == "1.50");
+  // stack arguments after r3
+  u32 r2[4] = {0, 1, 2, 3};
+  u32 stack[2] = {4, 5};
+  dbg::ArgStream s2(r2, 1, [&](u32 off) { return stack[off / 4]; });
+  CHECK(dbg::format_printf("%d%d%d%d%d", s2, [](u32) { return std::string(); }) == "12345");
+}
+
+TEST(scheduler_orders_events) {
+  Scheduler s;
+  std::string log;
+  s.schedule(20, [&] { log += "b"; });
+  s.schedule(10, [&] { log += "a"; });
+  u64 id = s.schedule(15, [&] { log += "x"; });
+  CHECK(s.cancel(id));
+  CHECK_EQ(s.next_time(), 10);
+  s.advance(12);
+  CHECK(log == "a");
+  s.advance_to(100);
+  CHECK(log == "ab");
+  CHECK(s.empty());
+}
+
+TEST(intc_enable_pending_ack) {
+  Intc ic;
+  bool line = false;
+  ic.on_irq_line = [&](bool l) { line = l; };
+  ic.raise(0xDD);
+  CHECK(!line);                       // not enabled yet
+  ic.write(0x4000000C, 0xDD, 4);
+  CHECK(line);
+  CHECK_EQ(ic.read(0x40000008, 4), 0xDD);  // read acknowledges
+  CHECK(!line);
+  CHECK_EQ(ic.read(0x40000008, 4), 0xFFFFFFFFu);
+  ic.raise(0xDD);
+  ic.write(0x40000010, 0xFFFFFFFFu, 4);  // disable all
+  CHECK(!line);
+}

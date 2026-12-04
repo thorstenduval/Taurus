@@ -4,7 +4,8 @@ add_executable(taurus_tests
   test_arm.cpp
   test_thumb.cpp
   test_system.cpp
-  test_mmu.cpp)
+  test_mmu.cpp
+  test_hw.cpp)
 target_link_libraries(taurus_tests PRIVATE taurus_core)
 add_test(NAME unit COMMAND taurus_tests)
 

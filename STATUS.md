@@ -25,3 +25,13 @@ M5 (first LCD frame) → M6 (input).
 - Research done: see docs.
 - M1 (CPU core): implemented and tested, see `docs/cpu.md`. Build: `cmake -S . -B build -G Ninja && cmake --build build`;
   tests: `ctest --test-dir build`; differential fuzzer: `.venv/bin/python tools/cpu_diff.py`.
+
+## Where it stands (2026-12-04, session paused)
+
+- M1 CPU core: done (unit tests + 48k Unicorn fuzz cases, 0 divergences).
+- M2/M3: done. HLE boot ROM → real ADA → real RAP3NAND (OneNAND model, CBUS stub, printf hooks show the
+  loaders' own logs) → MCUSW authenticated and entered at 0xF0100400. Run:
+  `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 30000000`
+- M4 in progress: kernel runs ~30M instructions, then spins in delay loop 0xF0310BC2 polling the free-running
+  counter at 0x2003948C (stubbed as a constant). Next: model the timer block at 0x20039480 (tick rate from
+  0xF0310BC2), find the OS tick IRQ, wire src/hw/intc.cpp (new, uncommitted-then-WIP) per docs/kernel.md.

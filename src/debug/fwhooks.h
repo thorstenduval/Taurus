@@ -10,6 +10,7 @@ namespace dbg {
 
 constexpr u32 kAdaPrintf = 0x08001000 + 0x1908;   // ADA body offset 0x1908
 constexpr u32 kLdrEntry = 0x10010400;             // RAP3NAND body starts after its 0x400 header at 0x10010000
+constexpr u32 kKernelTrace = 0xF02F9876;       // MCUSW trace printf: r0 = channel, r1 = format, r2.. args
 constexpr u32 kLdrPrintf = 0x10010400 + 0x5900;   // RAP3NAND body offset 0x5900
 
 // Installs the ADA hook now and arms the RAP3NAND hook (installed when the PC first reaches kLdrEntry and
