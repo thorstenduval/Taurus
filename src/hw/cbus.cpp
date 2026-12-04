@@ -1,5 +1,7 @@
 #include "hw/cbus.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include "common/log.h"
 
 namespace taurus {
@@ -15,11 +17,12 @@ Pearl::Pearl() {
   set_adc(2, 0x200);   // battery voltage (channel 2); ADA accepts 0x7C..0x2B6
   set_adc(8, 0x300);   // channel 8: ADA skips its charging loop when (value - 0x3C) >= 0x168
   set_adc(9, 0x100);   // BSI
+  set_adc(3, 0x200);   // channel 3 (battery temperature?): the kernel's energy task re-measures forever while it reads 0
 }
 
 u16 Pearl::read(u32 reg) {
   u16 v = get(reg);
-  if (reg == 8) v = static_cast<u16>((v & 0xFC00) | adc_[(v >> 11) & 31]);
+  if (reg == 8) v = static_cast<u16>((v & 0xF800) | adc_[(v >> 11) & 31]);  // start bit (10) self-clears: conversion done
   if (log::first_time(0xC0000000ull + reg))
     TLOG(log::Cat::hw, log::Level::Info, "PEARL: read reg %u -> 0x%04x", reg, v);
   return v;
@@ -31,6 +34,11 @@ void Pearl::write(u32 reg, u16 val) {
     TLOG(log::Cat::hw, log::Level::Info, "PEARL: write reg %u = 0x%04x", reg, val);
 }
 
+static std::map<u32, unsigned long long> g_cbus_stat;
+void cbus_dump_stats() {
+  for (auto& kv : g_cbus_stat) std::printf("CBUS %s reg %u val %04x: %llu\n", (kv.first >> 31) ? "wr" : "rd", (kv.first >> 16) & 0xFF, kv.first & 0xFFFF, kv.second);
+}
+
 void CbusController::write(u32 addr, u32 val, int size) {
   UnknownDevice::write(addr, val, size);
   u32 off = addr - base;
@@ -38,9 +46,12 @@ void CbusController::write(u32 addr, u32 val, int size) {
   u32 sel = (val >> 6) & 3, reg = val & 0x1F;
   u32 n = (sel == 2 ? 0x20 : 0) | reg;
   if (off == 0x18) {
-    preset(base + 0x20, pearl_.read(n));
+    u16 v = pearl_.read(n);
+    preset(base + 0x20, v);
+    if (std::getenv("TAURUS_CBUSSTAT")) ++g_cbus_stat[(n << 16) | v];
   } else {
     pearl_.write(n, static_cast<u16>(stored(base + 0x20)));
+    if (std::getenv("TAURUS_CBUSSTAT")) ++g_cbus_stat[0x80000000u | (n << 16) | static_cast<u16>(stored(base + 0x20))];
   }
 }
 

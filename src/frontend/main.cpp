@@ -13,6 +13,7 @@
 #endif
 #include "common/log.h"
 #include "machine/raps2.h"
+namespace taurus { void cbus_dump_stats(); }
 
 namespace {
 taurus::Raps2* g_machine = nullptr;
@@ -188,6 +189,7 @@ int main(int argc, char** argv) {
       if (m.intc.enabled(i)) std::printf(" %02x%s", i, m.intc.pending(i) ? "*" : "");
     std::printf("\n");
   }
+  if (std::getenv("TAURUS_CBUSSTAT")) taurus::cbus_dump_stats();
   if (std::getenv("TAURUS_TASKS"))
     for (int i = 0; i < 256; ++i)
       if (m.task_hist_[i]) std::printf("TASK %02x: %llu slices last pc=%08x lr=%08x\n", i, static_cast<unsigned long long>(m.task_hist_[i]), m.task_last_pc_[i], m.task_last_lr_[i]);

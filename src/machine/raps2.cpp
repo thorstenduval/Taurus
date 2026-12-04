@@ -32,7 +32,7 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
     };
   }
   task_sampling_ = std::getenv("TAURUS_TASKS") != nullptr;
-  if (const char* e = std::getenv("TAURUS_TRACETASK")) trace_task_ = static_cast<int>(std::strtoul(e, nullptr, 16));
+  if (const char* e = std::getenv("TAURUS_TRACETASK")) trace_task_ = std::strcmp(e, "seq") == 0 ? 0x100 : static_cast<int>(std::strtoul(e, nullptr, 16));
   if (const char* e = std::getenv("TAURUS_TRACEFROM")) trace_from_ = std::strtoull(e, nullptr, 0);
   if (const char* e = std::getenv("TAURUS_SAMPLE")) {  // "lo:hi" instruction-count window: print pc after each slice
     sample_lo_ = std::strtoull(e, nullptr, 0);
@@ -58,7 +58,7 @@ UnknownDevice* Raps2::stub(const std::string& name) {
 void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
   if (addr < 0x20038B04 || addr > 0x20038B18 || (addr & 3) || val != 0xFFFFFFFFu) return;
   if (std::getenv("TAURUS_SEMLOG")) std::printf("SEM write -1 %08x now=%llu pc=%08x\n", addr, (unsigned long long)now(), cpu.pc());
-  sched.schedule(40, [dev, addr] { dev->preset(addr, 1); });
+  dev->preset(addr, 1);  // answered at once (it used to take 40 cycles of spinning per handshake)
 }
 
 // OS timers (0x20039280 -> IRQ 0xDD, 0x20040280 -> IRQ 0xB2): a signed 32-bit down-counter at 38.4 MHz (7.8 MCU cycles
@@ -306,7 +306,12 @@ Raps2::Stop Raps2::run(u64 max_insns) {
       budget = 1;
       u8 t = 0xFF;
       read_guest(0xD9C332A6, &t, 1);
-      if (t == trace_task_) {
+      if (trace_task_ == 0x100) {  // TAURUS_TRACETASK=seq: print task switches only
+        if (t != last_task_) {
+          std::printf("TS %llu %02x pc=%08x\n", static_cast<unsigned long long>(cpu.instr_count()), t, cpu.pc());
+          last_task_ = t;
+        }
+      } else if (t == trace_task_) {
         u32 pc = cpu.pc();
         std::printf("TT %llu %08x\n", static_cast<unsigned long long>(cpu.instr_count()), pc);
       }
@@ -321,7 +326,7 @@ Raps2::Stop Raps2::run(u64 max_insns) {
     if (sample_lo_ && cpu.instr_count() >= sample_lo_ && cpu.instr_count() <= sample_hi_)
       std::printf("SAMPLE %08x\n", cpu.pc());
     executed += static_cast<u64>(n);
-    if (task_sampling_) {  // debug: histogram of the kernel's current task id (byte at [0xD9C332A4]+2)
+    if (task_sampling_ && cpu.instr_count() >= trace_from_) {  // debug: histogram of the kernel's current task id (byte at [0xD9C332A4]+2)
       u8 t = 0xFF;
       read_guest(0xD9C332A6, &t, 1);
       ++task_hist_[t];

@@ -138,3 +138,11 @@ Path from the old blocker (hw_reset_generate(13) in the power module) to the NOK
    TAURUS_LCDLOG=1, TAURUS_LCDDUMP=prefix (save every completed frame), TAURUS_INTSUM=1 (enabled IRQs at exit).
 
 Result: frame 1 white (panel clear), frame 2 = NOKIA logo ([screenshot, not in repo]), ~95 M cycles (0.3 s emulated, ~5 s host).
+
+## After the logo: I2C, ISA phases, energy task (agent log, 2026-12-05)
+
+- The post-logo stall was an I2C master at 0xF0600xxx (phys 0x20030900 block): the object 0x0c handler waits for a transfer-done interrupt (IRQ 0x75, status bit 0 at 0x20030908, write-1-to-clear). raps2.cpp now completes any transfer 2000 cycles after the start write to 0x20030924. MTC then runs its ISA init phases (0x80/0x82/0x84, acks 0x81/0x83/0x85) for objects 0x0a, 0x15, 0x05, 0x06, 0x0e, 0x04, 0x14 (UI), broadcasts msg 0xC0, runs self-tests and enables IRQ 0xCD.
+- Task ids are not table indexes. Task id = byte at [0xD9C332A4]+2. Object 0x14 (UI) runs as task 0x2e; the name table is at 0xF0810CEC.
+- Task 0x2c (energy/ADC) polls Pearl ADC channels over CBUS forever (calls from 0xF06027A9/0xF06027FB, semaphore spin at 0xF05EB640). It ping-pongs with task 0x49 so the CPU never idles; host CPU stays at 100%. Mitigations so far: 0xF0310BC2 (microsecond busy delay) skips time instead of spinning, MCU-DSP semaphores answer immediately, Pearl reg 8 start bit self-clears, ADC channel 3 preset. The loop still does not exit: the exit condition (a Pearl ADC/charger value the filter at 0xF01D8D4A/0xF01D8D9C accepts) is unknown.
+- Debug env vars: TAURUS_STRACE, TAURUS_ISI, TAURUS_OSMSG, TAURUS_TASKS, TAURUS_TASKPC=hex, TAURUS_TRACETASK=hex|seq, TAURUS_TRACEFROM=insn, TAURUS_CBUSSTAT.
+- Last screen: [screenshot, not in repo] (white panel after the logo; nothing drawn after frame 4).

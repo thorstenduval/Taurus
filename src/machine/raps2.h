@@ -88,6 +88,7 @@ class Raps2 {
   bool task_sampling_ = false;
   u32 i2c_status_ = 0;
   int trace_task_ = -1;
+  int last_task_ = -1;
   u64 trace_from_ = 0;
  public:
   u64 task_hist_[256] = {};

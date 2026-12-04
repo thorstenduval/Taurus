@@ -140,6 +140,14 @@ void install_hle_patches(Raps2& m) {
     c.set_pc(c.reg(14));
     return true;
   });
+  // PATCH (kernel microsecond delay): 0xF0310BC2(us) busy-waits on the free-running counter at 0x20039480 (about 300
+  // instructions per microsecond). The ADC/CBUS polling tasks call it constantly, so the CPU never idles. Advance the
+  // clock instead of executing the loop.
+  m.cpu.add_exec_hook(0xF0310BC2, [&m](Arm926& c) {
+    m.skip_cycles(static_cast<u64>(c.reg(0)) * 300);
+    c.set_pc(c.reg(14));
+    return true;
+  });
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }
