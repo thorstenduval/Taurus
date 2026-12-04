@@ -24,12 +24,13 @@ void on_sigint(int) {
 
 void usage() {
   std::fprintf(stderr,
-               "usage: taurus --flash flash.bin [--sdram-mb N] [--max-insns N] [--log cats] [--trace-pc]\n"
+               "usage: taurus [--flash flash.bin] [--sdram-mb N] [--max-insns N] [--log cats] [--trace-pc]\n"
                "              [--flash-save out.bin] [--probe ADDR]... [--break ADDR] [--dump ADDR:LEN]...\n"
                "  --probe: print r0-r3, sp, lr every time ADDR is reached (debug aid, max 200 hits each)\n"
                "  --hw-verbose NAME: log every access of stub devices whose name contains NAME (not only the first)\n"
                "  --break: stop when ADDR is reached; --dump: hex dump guest memory when the run stops\n"
                "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
+               "  --headless: never open a window (default: a window opens when no --max-insns / --lcd-ppm is given)\n"
                "  --window: show the display in an SDL window (if built with SDL2); runs until closed or --max-insns\n"
                "  --log: comma separated categories (cpu,mmu,bus,intc,onenand,boot,hw,fw,all,none); default hw,boot\n");
 }
@@ -39,7 +40,7 @@ int main(int argc, char** argv) {
   std::string flash, flash_save, logs = "hw,boot";
   unsigned sdram_mb = 64;
   unsigned long long max_insns = 0;
-  bool trace_pc = false, window = false;
+  bool trace_pc = false, window = false, headless = false;
   std::string lcd_ppm;
   std::vector<std::string> peeks;
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
@@ -59,6 +60,7 @@ int main(int argc, char** argv) {
     else if (a == "--trace-pc") trace_pc = true;
     else if (a == "--lcd-ppm") lcd_ppm = need("--lcd-ppm");
     else if (a == "--window") window = true;
+    else if (a == "--headless") headless = true;
     else if (a == "--peek") peeks.push_back(need("--peek"));
     else if (a == "--probe") probes.push_back(std::strtoul(need("--probe"), nullptr, 16));
     else if (a == "--break") { break_addr = std::strtoul(need("--break"), nullptr, 16); have_break = true; }
@@ -73,7 +75,22 @@ int main(int argc, char** argv) {
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 2; }
   }
-  if (flash.empty()) { usage(); return 2; }
+  if (flash.empty()) {  // default image: $TAURUS_FLASH, else the unpacked firmware next to the source tree
+    const char* env = std::getenv("TAURUS_FLASH");
+    std::vector<std::string> cands;
+    if (env) cands.push_back(env);
+    cands.push_back("firmware/rm540_11.00/v0/flash.bin");
+    cands.push_back("../firmware/rm540_11.00/v0/flash.bin");
+    std::string self = argv[0];
+    size_t sl = self.rfind('/');
+    if (sl != std::string::npos) cands.push_back(self.substr(0, sl) + "/../firmware/rm540_11.00/v0/flash.bin");
+    for (const std::string& c : cands)
+      if (std::FILE* f = std::fopen(c.c_str(), "rb")) { std::fclose(f); flash = c; break; }
+    if (flash.empty()) { usage(); return 2; }
+  }
+#ifdef TAURUS_SDL
+  if (!headless && max_insns == 0 && lcd_ppm.empty()) window = true;  // plain `taurus` = show the phone
+#endif
   taurus::log::enable(logs);
 
   taurus::MachineConfig cfg;
