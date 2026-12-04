@@ -21,8 +21,20 @@ add_library(taurus_core STATIC
   src/cpu/arm_exec.cpp
   src/cpu/thumb_exec.cpp
   src/cpu/cp15.cpp
-  src/cpu/mmu.cpp)
+  src/cpu/mmu.cpp
+  src/hw/onenand.cpp
+  src/hw/unknown.cpp
+  src/hw/cbus.cpp
+  src/debug/printf_fmt.cpp
+  src/debug/fwhooks.cpp
+  src/boot/bootrom.cpp
+  src/boot/xsr_format.cpp
+  src/boot/hle_patches.cpp
+  src/machine/raps2.cpp)
 target_include_directories(taurus_core PUBLIC src)
+
+add_executable(taurus src/frontend/main.cpp)
+target_link_libraries(taurus PRIVATE taurus_core)
 
 enable_testing()
 add_subdirectory(tests)

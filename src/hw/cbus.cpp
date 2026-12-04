@@ -1,0 +1,47 @@
+#include "hw/cbus.h"
+
+#include "common/log.h"
+
+namespace taurus {
+
+Pearl::Pearl() {
+  // reg 0: ASIC identification. ADA reads three fields of it: bits 12:8 = chip type (0x0C or 0x10 accepted;
+  // 0x10 = Pearl), bits 7:4 = major version, bits 3:0 = minor version. The board has PEARL V4.0E.
+  regs_[0] = static_cast<u16>((0x10 << 8) | (4 << 4) | 0);
+  // reg 34 bit 11: ADA only continues the start-up sequence when it is set (otherwise it prints
+  // "BSI out of range -> power off" and halts); reg 22 bit 1 adds start-up reason bit 2 ("power key").
+  regs_[34] = 0x0800;
+  regs_[22] = 0x0002;
+  set_adc(2, 0x200);   // battery voltage (channel 2); ADA accepts 0x7C..0x2B6
+  set_adc(8, 0x300);   // channel 8: ADA skips its charging loop when (value - 0x3C) >= 0x168
+  set_adc(9, 0x100);   // BSI
+}
+
+u16 Pearl::read(u32 reg) {
+  u16 v = get(reg);
+  if (reg == 8) v = static_cast<u16>((v & 0xFC00) | adc_[(v >> 11) & 31]);
+  if (log::first_time(0xC0000000ull + reg))
+    TLOG(log::Cat::hw, log::Level::Info, "PEARL: read reg %u -> 0x%04x", reg, v);
+  return v;
+}
+
+void Pearl::write(u32 reg, u16 val) {
+  regs_[reg] = val;
+  if (log::first_time(0xC1000000ull + reg))
+    TLOG(log::Cat::hw, log::Level::Info, "PEARL: write reg %u = 0x%04x", reg, val);
+}
+
+void CbusController::write(u32 addr, u32 val, int size) {
+  UnknownDevice::write(addr, val, size);
+  u32 off = addr - base;
+  if (off != 0x18 && off != 0x1C) return;
+  u32 sel = (val >> 6) & 3, reg = val & 0x1F;
+  u32 n = (sel == 2 ? 0x20 : 0) | reg;
+  if (off == 0x18) {
+    preset(base + 0x20, pearl_.read(n));
+  } else {
+    pearl_.write(n, static_cast<u16>(stored(base + 0x20)));
+  }
+}
+
+}  // namespace taurus

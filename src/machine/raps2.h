@@ -1,0 +1,80 @@
+#pragma once
+// The Nokia RAPS2 SoC machine: physical memory map, devices, time base and run loop.
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "cpu/arm926.h"
+#include "hw/cbus.h"
+#include "hw/onenand.h"
+#include "hw/unknown.h"
+#include "machine/scheduler.h"
+#include "mem/bus.h"
+
+namespace taurus {
+
+struct MachineConfig {
+  u32 sdram_mb = 64;
+};
+
+class Raps2 {
+ public:
+  enum class Stop { MaxInsns, Fatal, UserStop, Idle, Spin };
+
+  explicit Raps2(const MachineConfig& cfg = MachineConfig());
+
+  Bus bus;
+  Arm926 cpu;
+  Scheduler sched;
+  OneNand nand;  // CS0 at 0x00000000
+  Pearl pearl;   // companion ASIC, reached through the CBUS controller
+  CbusController cbus{pearl};
+  const MachineConfig config;
+
+  // Loads flash.bin (OneNAND contents from offset 0). Returns false and fills *err on failure.
+  bool load_flash(const std::string& path, std::string* err = nullptr);
+  // Installs the HLE boot ROM, loader hooks and patches; leaves the CPU at the ADA entry.
+  void power_on();
+
+  // Runs up to max_insns instructions (0 = unlimited) or until a fatal error / stop request / WFI deadlock.
+  Stop run(u64 max_insns);
+  void request_stop() { stop_requested_ = true; cpu.request_stop(); }
+  void fatal(const std::string& msg);
+  bool is_fatal() const { return fatal_; }
+  const std::string& fatal_message() const { return fatal_msg_; }
+
+  // Cycle counter: executed instructions plus fast-forwarded idle time.
+  // Account for time spent in code the emulator skipped (HLE delay loops).
+  void skip_cycles(u64 n) { idle_skip_ += n; }
+  u64 now() const { return cpu.instr_count() + idle_skip_; }
+
+  // Stub device lookup by name (nullptr if absent).
+  UnknownDevice* stub(const std::string& name);
+  const std::vector<std::unique_ptr<UnknownDevice>>& stubs() const { return stubs_; }
+
+  // Guest memory access through the CPU's current translation (MMU on: via translate; off: physical).
+  bool read_guest(u32 va, u8* out, size_t len);
+  u32 read_guest32(u32 va);
+  std::string read_guest_cstr(u32 va, size_t max = 512);
+
+  // Firmware log sink: every message the loaders/kernel print through their printf. Default: stdout.
+  std::function<void(const std::string& tag, const std::string& msg)> fw_log;
+  std::vector<std::string> fw_log_lines;  // copy of everything printed ("[TAG] msg")
+  bool trace_pc = false;
+
+  // Registers, CPSR, last 64 PCs and a guess at the call stack (code-looking words on the stack).
+  std::string dump_state();
+
+ private:
+  void build_memory_map();
+  void dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val);
+  UnknownDevice* add_stub(const char* name, u32 base, u32 size);
+
+  std::vector<std::unique_ptr<UnknownDevice>> stubs_;
+  u64 idle_skip_ = 0;
+  bool fatal_ = false, stop_requested_ = false;
+  std::string fatal_msg_;
+};
+
+}  // namespace taurus

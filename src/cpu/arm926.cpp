@@ -159,6 +159,18 @@ void Arm926::enter_exception(Exc e, u32 lr) {
   halted_ = false;
 }
 
+// Fetch of one of the two instructions that were already in the pipeline when the MMU was switched.
+u32 Arm926::fetch_skewed(u32 va, bool thumb) {
+  --pipe_skew_;
+  bool cur = mmu_on_;
+  mmu_on_ = skew_mmu_;
+  u32 pa = va;
+  bool ok = translate(va, pa, Access::Fetch, user_);
+  mmu_on_ = cur;
+  if (!ok) prefetch_abort(0x5);
+  return thumb ? bus_.read16(pa) : bus_.read32(pa);
+}
+
 void Arm926::step() {
   const u32 pc = pc_;
   ring_[ring_pos_++ & 63] = pc;
@@ -168,11 +180,11 @@ void Arm926::step() {
   npc_ = pc + insn_len_;
   try {
     if (th) {
-      u32 insn = fetch16(pc);
+      u32 insn = pipe_skew_ ? fetch_skewed(pc, true) : fetch16(pc);
       r_[15] = pc + 4;
       exec_thumb(insn);
     } else {
-      u32 insn = fetch32(pc);
+      u32 insn = pipe_skew_ ? fetch_skewed(pc, false) : fetch32(pc);
       r_[15] = pc + 8;
       exec_arm(insn);
     }

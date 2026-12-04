@@ -180,6 +180,7 @@ class Arm926 {
   u32 fetch32(u32 va);
   u32 fetch16(u32 va);
   void fetch_refill(u32 va);
+  u32 fetch_skewed(u32 va, bool thumb);
 
   // CP15
   void cp15_c1_changed();
@@ -210,6 +211,10 @@ class Arm926 {
   u32 aux_ctrl_ = 0, cp_access_ = 0;
   std::unordered_map<u32, u32> c9_, c10_;
   bool mmu_on_ = false, align_chk_ = false;
+  // Pipeline model for MMU enable/disable: the two instructions after the CP15 control register write were
+  // already fetched under the old translation state.
+  int pipe_skew_ = 0;
+  bool skew_mmu_ = false;
   u32 vec_base_ = 0;
   u32 bus_gen_ = 0;
 

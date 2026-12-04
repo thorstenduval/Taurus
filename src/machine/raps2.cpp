@@ -1,0 +1,211 @@
+#include "machine/raps2.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+
+#include "boot/bootrom.h"
+#include "common/log.h"
+#include "boot/hle_patches.h"
+#include "debug/fwhooks.h"
+
+namespace taurus {
+
+Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
+  fw_log = [this](const std::string& tag, const std::string& msg) {
+    std::string line = "[" + tag + "] " + msg;
+    fw_log_lines.push_back(line);
+    std::printf("%s\n", line.c_str());
+    std::fflush(stdout);
+  };
+  build_memory_map();
+}
+
+UnknownDevice* Raps2::add_stub(const char* name, u32 base, u32 size) {
+  auto d = std::make_unique<UnknownDevice>(name);
+  d->set_pc_provider([this] { return cpu.pc(); });
+  bus.map_mmio(base, size, d.get(), name);
+  stubs_.push_back(std::move(d));
+  return stubs_.back().get();
+}
+
+UnknownDevice* Raps2::stub(const std::string& name) {
+  for (auto& s : stubs_)
+    if (s->name() == name) return s.get();
+  return nullptr;
+}
+
+void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
+  if (addr < 0x20038B04 || addr > 0x20038B18 || (addr & 3) || val != 0xFFFFFFFFu) return;
+  sched.schedule(20000, [dev, addr] { dev->preset(addr, 1); });
+}
+
+void Raps2::build_memory_map() {
+  nand.set_pc_provider([this] { return cpu.pc(); });
+  bus.map_mmio(0x00000000, 0x00020000, &nand, "onenand-cs0");
+  // CS1 (0x04000000): no second OneNAND fitted. Logged stub; reads return 0 (invalid manufacturer id).
+  add_stub("cs1-absent", 0x04000000, 0x00020000);
+  bus.map_ram(0x08000000, 0x4000, "sram");
+  bus.map_ram(0x10000000, config.sdram_mb << 20, "sdram");
+  add_stub("emif-14000000", 0x14000000, 0x1000);
+  UnknownDevice* p2 = add_stub("per-20020000", 0x20020000, 0x4000);
+  // 0x20022600: command/data interface (kernel 0xF02F998C..: command word at +4, data at +0x10, status at +8).
+  // Status bit 3 = ready: the driver spins on it before and after every transfer. Always ready (no device behind it
+  // yet: probably the LCD module's serial/parallel interface).
+  p2->override_read_fn(0x20022608, [](u32 stored) { return stored | 0x8; });
+  UnknownDevice* p3 = add_stub("per-20030000", 0x20030000, 0xA000);
+  // 0x20039B4C: serial-transfer control (ADA 0x692..0x734 writes 0x9480/0xF480 words and waits for bit 4).
+  // Bit 4 = transfer done: report done immediately.
+  // The same routine drives more instances at a 0x40 stride (status at +0xC): 0x20039A80, AC0, B00, B40.
+  for (u32 a : {0x20039A8Cu, 0x20039ACCu, 0x20039B0Cu, 0x20039B4Cu}) p3->override_read_fn(a, [](u32 stored) { return stored | 0x10; });
+  // 0x20039480: free-running timer block (kernel delay loop at MCUSW 0xF0310BC2, ADA 0x1760):
+  //   +0x0C fine counter 0..1171 (1172 ticks = one 32.768 kHz period, i.e. a 38.4 MHz clock),
+  //   +0x10 coarse counter, 4 bit (counts 32.768 kHz periods, wraps at 16), +0x14 latch (write).
+  // The MCU runs at 299.52 MHz and we count one cycle per instruction.
+  p3->override_read_fn(0x2003948C, [this](u32) {
+    u64 t = (now() % 299520000ull) * 32768ull;
+    return static_cast<u32>(((t * 1172ull) / 299520000ull) % 1172ull);
+  });
+  p3->override_read_fn(0x20039490, [this](u32) {
+    u64 t = (now() % 299520000ull) * 32768ull;
+    return static_cast<u32>((t / 299520000ull) % 16ull);
+  });
+  // 0x20038B04..B18: MCU/DSP semaphore registers (6 words). The kernel writes -1 to mark one "not ready" and then
+  // spins until its value is >= 1 (MCUSW 0xF05EB640); the DSP side sets them when its boot code is up. We have no
+  // DSP, so HLE the DSP: shortly after the MCU writes -1 the register becomes 1 (see docs/hardware.md).
+  p3->on_write = [this, p3](u32 addr, u32 val) { dsp_semaphore_written(p3, addr, val); };
+  add_stub("per-20040000", 0x20040000, 0x3000);
+  add_stub("xti-20050000", 0x20050000, 0x3000);
+  cbus.set_pc_provider([this] { return cpu.pc(); });
+  bus.map_mmio(0x20038800, 0x100, &cbus, "cbus");
+  add_stub("io-20100000", 0x20100000, 0x100000);
+  add_stub("intc-40000000", 0x40000000, 0x1000);
+  // The boot ROM at 0xFFFF0000 is mapped by boot::install().
+}
+
+bool Raps2::load_flash(const std::string& path, std::string* err) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) {
+    if (err) *err = "cannot open " + path;
+    return false;
+  }
+  std::vector<u8> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  if (data.empty() || data.size() > OneNand::kTotalSize) {
+    if (err) *err = "flash image has an unexpected size";
+    return false;
+  }
+  nand.load_image(data.data(), data.size(), 0);
+  return true;
+}
+
+void Raps2::power_on() {
+  boot::install(*this);
+  dbg::install_fw_hooks(*this);
+  boot::install_hle_patches(*this);
+}
+
+void Raps2::fatal(const std::string& msg) {
+  if (fatal_) return;
+  fatal_ = true;
+  fatal_msg_ = msg;
+  cpu.request_stop();
+}
+
+bool Raps2::read_guest(u32 va, u8* out, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    u32 a = va + static_cast<u32>(i), pa = a;
+    if (cpu.mmu_enabled() && !cpu.translate(a, pa, Access::Read, false)) return false;
+    out[i] = bus.read8(pa);
+  }
+  return true;
+}
+
+u32 Raps2::read_guest32(u32 va) {
+  u8 b[4] = {};
+  read_guest(va, b, 4);
+  return static_cast<u32>(b[0]) | (static_cast<u32>(b[1]) << 8) | (static_cast<u32>(b[2]) << 16) |
+         (static_cast<u32>(b[3]) << 24);
+}
+
+std::string Raps2::read_guest_cstr(u32 va, size_t max) {
+  std::string s;
+  for (size_t i = 0; i < max; ++i) {
+    u8 c;
+    if (!read_guest(va + static_cast<u32>(i), &c, 1) || c == 0) break;
+    s.push_back(static_cast<char>(c));
+  }
+  return s;
+}
+
+Raps2::Stop Raps2::run(u64 max_insns) {
+  u64 executed = 0;
+  while (!fatal_ && !stop_requested_) {
+    if (max_insns && executed >= max_insns) return Stop::MaxInsns;
+    sched.advance_to(now());
+    u64 budget = max_insns ? std::min<u64>(max_insns - executed, 4096) : 4096;
+    u64 next = sched.next_time();
+    if (next != ~0ull) budget = std::min<u64>(budget, std::max<u64>(1, next > now() ? next - now() : 1));
+    if (trace_pc) {
+      budget = 1;
+      u32 pc = cpu.pc();
+      std::printf("PC %08x %s %08x\n", pc, cpu.thumb() ? "T" : "A",
+                  cpu.thumb() ? bus.read16(pc) : bus.read32(pc));
+    }
+    int n = cpu.run(static_cast<int>(budget));
+    executed += static_cast<u64>(n);
+    if (n >= 64 && !trace_pc) {
+      auto h = cpu.pc_history();
+      bool same = true;
+      for (u32 pc : h) same &= pc == h[0];
+      if (same && !cpu.halted()) return Stop::Spin;  // `b .`: the firmware gave up (power off, fatal error)
+    }
+    if (n == 0 && cpu.halted()) {
+      u64 nt = sched.next_time();
+      if (nt == ~0ull) return Stop::Idle;
+      if (nt > now()) idle_skip_ += nt - now();
+    }
+  }
+  if (fatal_) return Stop::Fatal;
+  stop_requested_ = false;
+  return Stop::UserStop;
+}
+
+std::string Raps2::dump_state() {
+  char buf[256];
+  std::string s;
+  for (int i = 0; i < 16; ++i) {
+    std::snprintf(buf, sizeof buf, "r%-2d=%08x%s", i, cpu.reg(i), (i % 4 == 3) ? "\n" : "  ");
+    s += buf;
+  }
+  std::snprintf(buf, sizeof buf, "cpsr=%08x (%s mode %02x) spsr=%08x  instructions=%llu  cycles=%llu\n", cpu.cpsr(),
+                cpu.thumb() ? "Thumb" : "ARM", cpu.cpsr() & 0x1F, cpu.spsr(),
+                static_cast<unsigned long long>(cpu.instr_count()), static_cast<unsigned long long>(now()));
+  s += buf;
+  s += "last 64 PCs (oldest first):";
+  auto h = cpu.pc_history();
+  for (size_t i = 0; i < h.size(); ++i) {
+    if (i % 8 == 0) s += "\n ";
+    std::snprintf(buf, sizeof buf, " %08x", h[i]);
+    s += buf;
+  }
+  s += "\n";
+  // Call stack guess: words on the stack that point into loader/kernel code (odd = Thumb return address).
+  s += "stack words that look like return addresses (from sp):";
+  u32 sp = cpu.reg(13);
+  int found = 0;
+  for (u32 i = 0; i < 128 && found < 24; ++i) {
+    u32 w = read_guest32(sp + i * 4);
+    u32 a = w & ~1u;
+    bool code = (a >= 0x08001000 && a < 0x08003000) || (a >= 0x10010400 && a < 0x10030000) ||
+                (a >= 0xF0100000 && a < 0xF1000000) || (a >= 0xF3000000 && a < 0xF4000000);
+    if (!code) continue;
+    std::snprintf(buf, sizeof buf, "%s sp+%x:%08x", found % 6 == 0 ? "\n " : "", i * 4, w);
+    s += buf;
+    ++found;
+  }
+  s += "\n";
+  return s;
+}
+
+}  // namespace taurus

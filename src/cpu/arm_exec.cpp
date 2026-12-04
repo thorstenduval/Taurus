@@ -466,7 +466,12 @@ void Arm926::arm_cp(u32 insn) {
     if (rd == 15) cpsr_ = (cpsr_ & 0x0FFFFFFFu) | (v & 0xF0000000u);
     else r_[rd] = v;
   } else {
+    bool was_on = mmu_on_;
     cp15_write(opc1, crn, crm, opc2, r_[rd]);
+    if (mmu_on_ != was_on) {  // the next two instructions are already in the pipeline (old translation state)
+      pipe_skew_ = 2;
+      skew_mmu_ = was_on;
+    }
   }
 }
 
