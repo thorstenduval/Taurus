@@ -41,10 +41,21 @@ void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
   sched.schedule(20000, [dev, addr] { dev->preset(addr, 1); });
 }
 
-void Raps2::tick_event() {
-  u32 period = stub("per-20030000")->stored(0x2003928C) + 1;
-  intc.raise(0xDD);
-  sched.schedule(static_cast<u64>(period) * 78 / 10, [this] { tick_event(); });
+// One-shot OS timer (0x200392A4): the kernel writes a countdown in 38.4 MHz ticks (MCU 299.52 MHz = 7.8 cycles per tick);
+// IRQ 0xDD fires at zero and the register reads back the remaining ticks.
+void Raps2::timer_arm(u32 ticks) {
+  if (timer_event_) sched.cancel(timer_event_);
+  timer_deadline_ = now() + static_cast<u64>(ticks) * 78 / 10;
+  timer_event_ = sched.schedule(static_cast<u64>(ticks) * 78 / 10 + 1, [this] {
+    timer_event_ = 0;
+    intc.raise(0xDD);
+  });
+}
+
+u32 Raps2::timer_remaining() const {
+  if (!timer_event_) return 0;
+  u64 t = now();
+  return t >= timer_deadline_ ? 0 : static_cast<u32>((timer_deadline_ - t) * 10 / 78);
 }
 
 void Raps2::build_memory_map() {
@@ -85,11 +96,9 @@ void Raps2::build_memory_map() {
   // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
-    if (addr == 0x20039290 && val != 0 && !tick_running_) {
-      tick_running_ = true;
-      tick_event();
-    }
+    if (addr == 0x200392A4) timer_arm(val);
   };
+  p3->override_read_fn(0x200392A4, [this](u32) { return timer_remaining(); });
   add_stub("per-20040000", 0x20040000, 0x3000);
   add_stub("xti-20050000", 0x20050000, 0x3000);
   cbus.set_pc_provider([this] { return cpu.pc(); });

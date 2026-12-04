@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
   unsigned sdram_mb = 64;
   unsigned long long max_insns = 0;
   bool trace_pc = false;
+  std::vector<std::string> peeks;
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
   unsigned long break_addr = 0;
   bool have_break = false;
@@ -50,6 +51,7 @@ int main(int argc, char** argv) {
     else if (a == "--max-insns") max_insns = std::strtoull(need("--max-insns"), nullptr, 0);
     else if (a == "--log") logs = need("--log");
     else if (a == "--trace-pc") trace_pc = true;
+    else if (a == "--peek") peeks.push_back(need("--peek"));
     else if (a == "--probe") probes.push_back(std::strtoul(need("--probe"), nullptr, 16));
     else if (a == "--break") { break_addr = std::strtoul(need("--break"), nullptr, 16); have_break = true; }
     else if (a == "--dump") {
@@ -80,9 +82,24 @@ int main(int argc, char** argv) {
     auto hits = std::make_shared<int>(0);
     m.cpu.add_exec_hook(static_cast<taurus::u32>(p), [hits, &m](taurus::Arm926& c) {
       if (++*hits <= 200)
-        std::printf("PROBE pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp=%08x lr=%08x [%llu]\n", c.pc(), c.reg(0), c.reg(1),
-                    c.reg(2), c.reg(3), c.reg(13), c.reg(14), static_cast<unsigned long long>(c.instr_count()));
+        std::printf("PROBE pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp=%08x lr=%08x [%llu] r4=%08x r5=%08x r6=%08x r7=%08x\n", c.pc(), c.reg(0), c.reg(1),
+                    c.reg(2), c.reg(3), c.reg(13), c.reg(14), static_cast<unsigned long long>(c.instr_count()), c.reg(4), c.reg(5), c.reg(6), c.reg(7));
       (void)m;
+      return false;
+    });
+  }
+  for (const std::string& pk : peeks) {  // PC:base:LEN, base = rN (+ optional [N]-deref via rN) or hex address
+    size_t c1 = pk.find(':'), c2 = pk.find(':', c1 + 1);
+    unsigned long pc = std::strtoul(pk.substr(0, c1).c_str(), nullptr, 16);
+    std::string base = pk.substr(c1 + 1, c2 - c1 - 1);
+    unsigned long len = std::strtoul(pk.substr(c2 + 1).c_str(), nullptr, 16);
+    auto hits = std::make_shared<int>(0);
+    m.cpu.add_exec_hook(static_cast<taurus::u32>(pc), [hits, &m, base, len, pc](taurus::Arm926& c) {
+      if (++*hits > 3) return false;
+      taurus::u32 a = base[0] == 'r' ? c.reg(std::atoi(base.c_str() + 1)) : static_cast<taurus::u32>(std::strtoul(base.c_str(), nullptr, 16));
+      std::printf("PEEK pc=%08lx @%08x:", pc, a);
+      for (unsigned long k = 0; k < len; ++k) { taurus::u8 b = 0; m.read_guest(a + static_cast<taurus::u32>(k), &b, 1); std::printf(" %02x", b); }
+      std::printf("\n");
       return false;
     });
   }
@@ -110,7 +127,7 @@ int main(int argc, char** argv) {
     for (unsigned long o = 0; o < dumps_len[i]; o += 16) {
       std::printf("%08lx:", dumps_addr[i] + o);
       for (unsigned long k = 0; k < 16 && o + k < dumps_len[i]; ++k)
-        std::printf(" %02x", m.bus.read8(static_cast<taurus::u32>(dumps_addr[i] + o + k)));
+        { taurus::u8 b = 0; if (!m.read_guest(static_cast<taurus::u32>(dumps_addr[i] + o + k), &b, 1)) b = m.bus.read8(static_cast<taurus::u32>(dumps_addr[i] + o + k)); std::printf(" %02x", b); }
       std::printf("\n");
     }
   }

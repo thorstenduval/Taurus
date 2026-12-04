@@ -26,12 +26,42 @@ M5 (first LCD frame) → M6 (input).
 - M1 (CPU core): implemented and tested, see `docs/cpu.md`. Build: `cmake -S . -B build -G Ninja && cmake --build build`;
   tests: `ctest --test-dir build`; differential fuzzer: `.venv/bin/python tools/cpu_diff.py`.
 
-## Where it stands (2026-12-04, session paused)
+## Where it stands (2026-12-04, session 2)
 
 - M1 CPU core: done (unit tests + 48k Unicorn fuzz cases, 0 divergences).
-- M2/M3: done. HLE boot ROM → real ADA → real RAP3NAND (OneNAND model, CBUS stub, printf hooks show the
-  loaders' own logs) → MCUSW authenticated and entered at 0xF0100400. Run:
-  `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 30000000`
-- M4 in progress: kernel runs ~30M instructions, then spins in delay loop 0xF0310BC2 polling the free-running
-  counter at 0x2003948C (stubbed as a constant). Next: model the timer block at 0x20039480 (tick rate from
-  0xF0310BC2), find the OS tick IRQ, wire src/hw/intc.cpp (new, uncommitted-then-WIP) per docs/kernel.md.
+- M2/M3: done. HLE boot ROM -> real ADA -> real RAP3NAND -> MCUSW authenticated and entered at 0xF0100400.
+  Run: `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 800000000` (~7 s)
+- M4 in progress. The kernel's boot delay (0xF0310BC2, 140 ms) is just long, not a hang. OS tick modelled as a
+  one-shot countdown: kernel writes ticks (38.4 MHz) to 0x200392A4, reads remaining back, IRQ 0xDD at zero
+  (`Raps2::timer_arm`). The kernel boots to `[K] BSE`, `[K] LCD POWER ON...`, then dies with
+  `Assertion failed @ LR=0xF0226D1F` -> `hw_reset_generate(13)` (panic fn 0xF039EF46, reset fn 0xF05EA998).
+- Cause: Samsung XSR BML (same library as the loader's "BML Open error 801A0000", see src/boot/hle_patches.cpp and
+  src/boot/xsr_format.cpp). The kernel opens its volumes via 0xF0343ED8 -> 0xF0343CF2 -> 0xF01FE6DA, which scans
+  the reservoir (blocks 1000..1023, "ULOCKPCH"/"LOCKPCHD" headers, spare byte 5 == 0xFE marks a valid page via
+  0xF01FE324) and fails on the blank area (error 0x801x0000), then asserts.
+- Tried option 2 (HLE the kernel BML): forcing 0xF0343CF2 to return 0 only moves the failure (driver tables stay
+  uninitialized -> data abort at 0xF0343C88); the kernel's XSR code is laid out differently from the loader's, so the
+  loader's BML entry points can't be matched by instruction pattern. Dropped.
+- Option 1 (synthetic reservoir, `synthesize_xsr_metadata` in src/boot/xsr_format.cpp, now called from
+  `install_hle_patches`) goes much further. Learned so far about the XSR 1.7 reservoir (kernel code at 0xF01FE0xx..F01FEAxx):
+  * sector = 512 B, 4 sectors/page, 256 sectors/block; "pairs" = two identical sectors; a page is valid when the
+    pair is identical and spare byte 5 == 0xFE.
+  * blocks 1000 ("ULOCKPCH") and 1001 ("LOCKPCHD"): header at page 0 sectors 0-1, copies read at sectors 6/10/14.
+    Header u16 at +8 = age, +0xA u16. 0xF01FE8CC scans for them (returns 0 = OK now).
+  * 0xF01FE51E scans a block-map LOG starting at sector 4 (page 1) of each header block: each record is one page
+    (two mirrored sector pairs): marker u16 in {FCFE,FDFE,FEFE,FAFE}, age u16, then 0x7F (u16 block, u16 replacement)
+    pairs terminated by FFFF/FFFF; a blank sector pair ends the log. One empty record at page 1 is now synthesized.
+  * Header u16 at +0xA = partner/backup block number (kernel marks it used; 0 gave the DATA ABORT). Synth now sets
+    it to blk+2. With that BML_Open (0xF0343ED8) returns 0 and the kernel erases/programs blocks 998/999 itself
+    (first-time init of the reservoir; OneNAND model only warns about "locked block").
+  * Partition table: 512-byte body sector pair (page 0 sectors 2-3 of blocks 1000/1001) is copied into the kernel's
+    table buffer: u32 count at +0xC, 16-byte entries from +0x10 {id, attr, first block, number of blocks}. The kernel
+    asks for ids 0x0A and 0x0B (devices 2 and 3, id = device + 8). Each partition must start with three identical
+    header sectors (page 0 sector 0 of its first, 3rd and 5th block): u32 +0 in 1..100, u32 +8 in 1..8 (unit
+    multiple), u32 +0x10 = "XSR3" (0x33525358); checked by the mount scan 0xF0207E70.
+  * RESULT: the storage/BML step passes. The kernel no longer asserts and runs the full 3 G instructions.
+- Now (M4 continues): the kernel polls bit 0 of 0x20030910 (peripheral block 0x20030900; init code at 0xF0600980:
+  +0x24=0x8080, wait +0x10 bit0) forever. Model that device (or return ready) and continue; then find the next
+  hardware wait. Run: `./build/taurus --flash firmware/rm540_11.00/v0/flash.bin --max-insns 3000000000`.
+- Modem/network and the radio chips are out of scope (see memory); board photos confirm RAPS2 + Samsung K5W1G12ACK
+  (MuxOneNAND+SDRAM MCP) + Pearl 4.0 are the only boot-relevant ICs.

@@ -2,6 +2,7 @@
 // (PEARL over CBUS, PLLs, ...) is not modelled, or because emulating it literally wastes time. Every patch
 // states what the original code computes and why we skip it. Prefer real device models; keep this list short.
 #include "boot/hle_patches.h"
+#include "boot/xsr_format.h"
 
 #include "common/log.h"
 #include "machine/raps2.h"
@@ -85,6 +86,7 @@ void install_loader_patches(Raps2& m) {
 }
 
 void install_hle_patches(Raps2& m) {
+  synthesize_xsr_metadata(m.nand);
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

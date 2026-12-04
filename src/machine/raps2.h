@@ -70,8 +70,9 @@ class Raps2 {
 
  private:
   void build_memory_map();
-  void tick_event();
-  bool tick_running_ = false;
+  void timer_arm(u32 ticks);
+  u32 timer_remaining() const;
+  u64 timer_event_ = 0, timer_deadline_ = 0;
   void dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val);
   UnknownDevice* add_stub(const char* name, u32 base, u32 size);
 
