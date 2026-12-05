@@ -170,6 +170,39 @@ void install_fw_hooks(Raps2& m) {
         c.add_exec_hook(c.reg(14) & ~1u, [](Arm926& cc) { std::printf("FSRES i=%llu r0=%08x\n", static_cast<unsigned long long>(cc.instr_count()), cc.reg(0)); return false; });
       return false;
     });
+  // TAURUS_UIEVLOG=handler_va (hex, thumb bit set): log events (stack arg 0) delivered to an ISA UI object handler with its
+  // sub-state byte (ctx+0x79).
+  if (const char* e = std::getenv("TAURUS_UIEVLOG")) {
+    u32 h = static_cast<u32>(std::strtoul(e, nullptr, 16)) & ~1u;
+    m.cpu.add_exec_hook(h, [&m](Arm926& c) {
+      u8 st = 0;
+      m.read_guest(c.reg(0) + 0x79, &st, 1);
+      std::printf("UIEV i=%llu ctx=%08x ev=%04x r2=%08x r3=%08x state79=%02x lr=%08x\n", static_cast<unsigned long long>(c.instr_count()), c.reg(0),
+                  m.read_guest32(c.reg(13)), c.reg(2), c.reg(3), st, c.reg(14));
+      u8 b2[24] = {}, b3[24] = {};
+      m.read_guest(c.reg(2), b2, 24);
+      m.read_guest(c.reg(3), b3, 24);
+      std::printf("   r2:"); for (u8 b : b2) std::printf("%02x", b);
+      std::printf("\n   r3:"); for (u8 b : b3) std::printf("%02x", b);
+      std::printf("\n");
+      return false;
+    });
+  }
+  if (std::getenv("TAURUS_PHASELOG"))  // ISA phase end-of-pass check 0xF03AD5EE: handled (r6) vs completed (r7) objects
+    m.cpu.add_exec_hook(0xF03AD5EE, [&m](Arm926& c) {
+      std::printf("PHASE i=%llu handled=%u done=%u r0=%08x\n", static_cast<unsigned long long>(c.instr_count()), c.reg(6), c.reg(7), c.reg(0));
+      return false;
+    });
+  if (std::getenv("TAURUS_SENDLOG")) {
+    m.cpu.add_exec_hook(0xF3400D5C, [&m](Arm926& c) {
+      u8 mem[16] = {};
+      m.read_guest(c.reg(2), mem, sizeof mem);
+      std::printf("SEND0d5c i=%llu r0=%02x tgt=%08x lr=%08x [", static_cast<unsigned long long>(c.instr_count()), c.reg(0), c.reg(1), c.reg(14));
+      for (u8 b : mem) std::printf("%02x", b);
+      std::printf("]\n");
+      return false;
+    });
+  }
   // TAURUS_BTAT=pc[,pc...] (hex): print plausible return addresses on the stack each time a pc executes (debug).
   if (const char* e = std::getenv("TAURUS_BTAT")) {
     std::string all = e;

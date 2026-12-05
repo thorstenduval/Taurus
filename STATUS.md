@@ -149,3 +149,8 @@ See docs/kernel.md "Session 7". Next blocker: S40 UI never draws (no dlopen of D
 Boot reaches UI start-up phase 0x82; the UI still draws nothing (black frames). TAURUS_SIMREADY=1 gets past UI object 0x08;
 UI object 0x07 is now the stall point. Keypad matrix read modelled (key map guessed, unverified). Windowed 40 s run OK, ctest passes.
 See docs/kernel.md Session 8.
+
+## Session 9 (2026-12-05): UI draws
+No-SIM HLE now default (SIMSON gate, security-server state byte, secure-transform identity). UI start-up completes; frames show a real
+Series 40 first-start screen (date/time list), [screenshot, not in repo] Plain windowed run stable (50 s tested). Next: missing background/title/
+softkeys (resource/theme loading?), key input verification on the date/time screen. See docs/kernel.md "Session 9".

@@ -302,17 +302,45 @@ void install_hle_patches(Raps2& m) {
       if (c.reg(6) != c.reg(7)) { std::printf("FORCEPHASE: %u of %u objects done\n", c.reg(7), c.reg(6)); c.set_reg(7, c.reg(6)); }
       return false;
     });
-  // EXPERIMENT (TAURUS_SIMREADY=n): kernel 0xF044FC9A(0) is polled by the UI (object 0x08 of UI_TASK, MCUSW1 0xF33D8FAE) until it
-  // returns 1 or 3; it reads the state byte of the SIMSON/security state machine, which stays in state 4 without a modem.
-  if (const char* e = std::getenv("TAURUS_SIMREADY")) {
-    u32 v = static_cast<u32>(std::strtoul(e, nullptr, 0));
-    m.cpu.add_exec_hook(0xF044FC9A, [v](Arm926& c) {
-      if (c.reg(0) != 0) return false;
-      c.set_reg(0, v);
-      c.set_pc(c.reg(14));
-      return true;
+  // No-SIM HLE (default on; TAURUS_SIMREADY=0 disables, other n overrides the value): kernel 0xF044FC9A(0) is polled by the UI
+  // (object 0x08 of UI_TASK, MCUSW1 0xF33D8FAE) until it returns 1 or 3; it reads the state byte of the SIMSON/security state machine,
+  // which stays in state 4 without a modem. Report 1.
+  {
+    const char* e = std::getenv("TAURUS_SIMREADY");
+    u32 v = e ? static_cast<u32>(std::strtoul(e, nullptr, 0)) : 1;
+    if (v)
+      m.cpu.add_exec_hook(0xF044FC9A, [v](Arm926& c) {
+        if (c.reg(0) != 0) return false;
+        c.set_reg(0, v);
+        c.set_pc(c.reg(14));
+        return true;
+      });
+  }
+  // Security server (task 0x2a object 0x51, handler 0xF0586CB9) keeps its SIM/code state byte at ctx+0x81, initialised to 2
+  // ("waiting for the SIM server") and only updated by modem-side messages that never come. UI object 0x07 asks it
+  // (res 8 msg 0x11) and defers its start-up ack unless the reply says status 5 (state 0 -> code 0x16, i.e. no SIM).
+  {
+    static const u32 sec_state = std::getenv("TAURUS_SECSTATE") ? static_cast<u32>(std::strtoul(std::getenv("TAURUS_SECSTATE"), nullptr, 0)) : 0;
+    m.cpu.add_exec_hook(0xF05853E8, [&m](Arm926& c) {
+      m.write_guest8(c.reg(4) + 0x81, static_cast<u8>(sec_state));
+      return false;
     });
   }
+  // Secure-storage transform 0xF058B53E(data, len, ...): hands a padded copy of the data to ROM service 0x12 (device-key crypto,
+  // 16-byte blocks) and returns the output length; MCUSW1 asserts when it is below 0x10 (fota_menu.dat, ~251 M insns).
+  // HLE ROM answers 0 -> make the service an identity transform: status 1, output = the (already copied) input.
+  m.cpu.add_exec_hook(0xF058B5C0, [&m](Arm926& c) {
+    if (std::getenv("TAURUS_SECLOG"))
+      std::printf("SECXFORM i=%llu r6=%u r4=%08x [4]=%08x [8]=%08x r7=%08x lr=%08x\n", static_cast<unsigned long long>(c.instr_count()), c.reg(6), c.reg(4),
+                  m.read_guest32(c.reg(4) + 4), m.read_guest32(c.reg(4) + 8), c.reg(7), c.reg(14));
+    if (c.reg(6) == 1) return false;
+    c.set_reg(6, 1);
+    auto w32 = [&m](u32 a, u32 v) { for (u32 k = 0; k < 4; ++k) m.write_guest8(a + k, static_cast<u8>(v >> (8 * k))); };
+    w32(c.reg(4), 1);
+    w32(c.reg(4) + 4, m.read_guest32(c.reg(13) + 4));  // output = the padded input copy
+    w32(c.reg(4) + 8, c.reg(7));
+    return false;
+  });
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

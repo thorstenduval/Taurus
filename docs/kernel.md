@@ -259,3 +259,21 @@ LCDDUMP lines now print task id and PC of the frame completion.
 - Injecting CORE_LO 0x1721 (energy flag 0x10) and TAURUS_FORCEPHASE do not help (the latter panics).
 - Frames are still black ([screenshot, not in repo]). Next blocker: what object 0x07 waits for
   (watch ctx+0x79 and messages to/from tasks 0x46/0x2a/0x3c around insn 226M-229M).
+
+## Session 9: the UI starts and draws (agent log, 2026-12-05)
+
+- UI object 0x07 (handler 0xF33DB861, MCUSW1) is a state machine keyed by ISI events `res<<8|id`. Its 0x0812 event is the reply of the
+  security server (res 0x08; kernel object 0x51 in task 0x2a, handler 0xF0586CB9, request 0x0811 handled at 0xF0588934). The reply
+  status byte [2] must be 5 ("no code needed", code 0x16 = no SIM) for the object to move on (state 9); anything else (we got 7) parks it
+  in state 0xB waiting for a 0x0810 indication that only a modem would send. The server's state byte ctx+0x81 (ctx 0xD9C30F74) is
+  initialised to 2 at 0xF05853E8 and nothing updates it without the SIM server. HLE (default on, hle_patches.cpp): an exec hook at 0xF05853E8
+  writes 0 (TAURUS_SECSTATE=n overrides). Together with the SIMSON gate (0xF044FC9A, now default 1; TAURUS_SIMREADY=0 disables) the 12-object
+  start-up batch completes and the S40 UI runs (Java suite files, settings, menus, events_serv.db, cds.db are opened from C:).
+- Panic fix: kernel secure-storage transform 0xF058B53E (ROM service 0x12, device-key crypto on 16-byte blocks) returned 0, which MCUSW1
+  asserts on (fota_menu.dat) and later fed garbage into SHA-1 (data abort, hw_reset 34). HLE at 0xF058B5C0: status 1, output = padded
+  input copy ([sp+4]), length r7 (identity transform). TAURUS_SECLOG logs it.
+- Result: the display shows real S40 content ([screenshot, not in repo]): a first-start list (date 01052011, time 0900) with a scroll bar.
+  Rendering is incomplete (black background, no title/softkeys: resources/theme graphics likely not loaded yet). ~23 frames by 22 s guest
+  time. Guest needs ~5 cycles/insn; the window run lags real time during this busy phase (guest 18 s at 30 s wall); the UI shows after ~35 s wall.
+- New debug vars: TAURUS_UIEVLOG=handler_va (events + state byte), TAURUS_SENDLOG (ISA send 0xF3400D5C), TAURUS_PHASELOG, TAURUS_SECLOG.
+- Note: `--lcd-ppm` without `--headless`/`--max-insns` runs headless unbounded (window=false); use --headless --max-insns with it.
