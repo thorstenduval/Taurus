@@ -35,6 +35,7 @@ class Arm926 {
   int run(int max_instructions);
   void request_stop() { stop_req_ = true; }
   bool halted() const { return halted_; }
+  void halt() { halted_ = true; }  // as WFI: the run loop stops until an interrupt is taken
 
   void set_irq(bool level) { irq_ = level; }
   void set_fiq(bool level) { fiq_ = level; }

@@ -199,3 +199,25 @@ digits (also keypad), `-`/KP* = *, `=`/KP/ = #, F12/Home/P = power. The window l
 catch-up per iteration. Idle host CPU is low (the boot itself runs ~4-5 M insn/s). New debug env vars: TAURUS_ABORTLOG (prefetch/data
 aborts with LR; shows MCUSW1 demand paging), TAURUS_F3LOG (which task executes 0xF3...... code), TAURUS_STATS (window: wall/guest time),
 LCDDUMP lines now print task id and PC of the frame completion.
+
+## Session 5: MTC state, self-test patch, idle, and what the UI waits for (agent log, 2026-12-05)
+
+- The old "white frame" after the logo is the S40 "Contact service" screen. MTC state numbers seen: 1 = NORMAL, 4 = black,
+  5 = "Local mode", 8 = "Contact service" (start-up self-test failure). MTC picks the state from the aggregate of the
+  STServer start-up tests (runner 0xF05F77CC, aggregator 0xF05F9296). Three tests that depend on PEARL (0xF05F970C, 0xF05F9C22,
+  0xF05FAB9A) report 0x0C; patched (hle_patches.cpp, hook 0xF05F77F0) to report 0, so MTC starts in state 1.
+- With state 1 the idle task reached deep sleep: 0xF010B5D4 copies a routine to SRAM (0x080038BC), flushes caches, hands over to
+  the boot ROM and waits on the semaphore 0x20038B20. Patched to run the plain WFI routine 0xF0705C00; the semaphore
+  register is preset to 1 anyway. The kernel's timer-0 sync handshake (0xF05DF6A4: +0x18 = 1, wait +0x20 == 5) is answered in
+  raps2.cpp. After both, the machine idles (time warps to the next timer) instead of halting.
+- The ISI injector (src/boot/hle_inject.cpp, TAURUS_INJECT="sec:hex;..." for experiments) delivers messages through the
+  firmware's own allocator 0xF03AB01C and router 0xF05E224C from task context. Debug vars added: TAURUS_ISADUMP, TAURUS_VDUMP
+  (+_RANGE), TAURUS_WATCH=va, TAURUS_HEXAT, TAURUS_REGAT, TAURUS_MTCSTATE (override start-up state; do not leave set).
+  TAURUS_MODEMHLE=1 enables an experimental generic answer to anything sent to device 0x7C (not understood by MTC: unknown id
+  -> common-message reply to the faked device -> panic; off by default).
+- Where it stops: S40 tasks 0x13..0x20 start and block in receive; UI_TASK (0x18, handler 0xF319B6D5) is alive. Its key switch
+  (resource<<8|id) handles 0x1721 from CORE_LO (0x2c): body [2..3] is a flag word (seen 0x08, 0x01, 0x04); bit 4 (0x10)
+  calls 0xF319B3E2(1), the step that starts the UI. Nothing sends it. MTC_STATE_INFO_IND (res 0x15 id 0xC0) is not understood
+  by the UI object (answers COMMON "not supported"). MTC (task 0x2a) sends requests 0x7A/0x7C (res 0x15) to the modem and waits;
+  the reply ids are unknown. Next: find what makes CORE_LO (0x2c, talks to task 0x35 resource 0x38, msg 0x0E/0x0F) emit the 0x10
+  flag, or inject 0x1721/0x10 after the other three flags (a plain early injection had no visible effect).

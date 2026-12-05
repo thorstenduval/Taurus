@@ -1,6 +1,7 @@
 // HLE patches: places where we replace a firmware function by its result because the hardware it talks to
 // (PEARL over CBUS, PLLs, ...) is not modelled, or because emulating it literally wastes time. Every patch
 // states what the original code computes and why we skip it. Prefer real device models; keep this list short.
+#include "boot/hle_inject.h"
 #include "boot/hle_patches.h"
 #include "boot/xsr_format.h"
 
@@ -128,6 +129,18 @@ void install_hle_patches(Raps2& m) {
     c.set_pc(0xF05DA236u | 1);
     return true;
   });
+  // PATCH (modem out of scope): requests the S40 side routes to device 0x7C (the modem) get a generic answer so the
+  // requester does not wait for ever: swapped addresses, message id + 1 (response convention), status byte 0 (OK).
+  // Common messages (resource 0xE6 / id 0xF0) are not answered.
+  m.cpu.add_exec_hook(0xF05E224C, [&m](Arm926& c) {
+    u8 b[12] = {};
+    m.read_guest(c.reg(0), b, sizeof b);
+    if (b[1] != 0x7C || b[0] != 0 || b[3] == 0xE6 || b[9] == 0xF0) return false;
+    if (!std::getenv("TAURUS_MODEMHLE")) return false;  // experimental, off: the generic answer is not understood
+    std::vector<u8> r = {0x00, b[2], 0x7C, b[3], 0, 0, b[7], b[6], b[8], static_cast<u8>(b[9] + 1), 0x00, 0x00};
+    boot::isi_inject(m, r, m.now() + 20000);
+    return false;
+  });
   // PATCH (synthetic PMM item): kernel PMM read 0xF037EBC2(item, index, 0, size, [sp] = out). The PMM area of the flash
   // is empty (not part of the firmware package), every read returns "not found" (0x11). Item 0x2B (power module
   // start-up reason mask, read in 0xF05DB6DE/0xF05DB121) then defaults to 0xFF, which arms the 2 s "start-up not
@@ -138,6 +151,24 @@ void install_hle_patches(Raps2& m) {
     for (u32 i = 0; i < n && i < 16; ++i) m.write_guest8(buf + i, 0);
     c.set_reg(0, 0);
     c.set_pc(c.reg(14));
+    return true;
+  });
+  // PATCH (start-up self tests that need hardware we do not model): STServer runs ST_EAR_DATA_LOOP_TEST (0xF05F970D),
+  // ST_SIM_CLK_LOOP_TEST (0xF05F9C23) and ST_UEM_CBUS_IF_TEST (0xF05FAB9B), which loop audio / SIM clock / CBUS signals
+  // through PEARL pins. They report 0x0C (failed); the aggregate makes MTC pick state 8 ("Contact service") instead
+  // of NORMAL (0xF05DB2F8). The runner 0xF05F77CC calls the test as test(result_byte*), our hook (after the call, 0xF05F77F0)
+  // rewrites the result byte to 0 (pass; the aggregator 0xF05F9296 only applies the fail code 0x0C when the byte is not 0/3/4/0xD) for these three.
+  m.cpu.add_exec_hook(0xF05F77F0, [&m](Arm926& c) {
+    u32 fn = m.read_guest32(c.reg(13) + 8) & ~1u;
+    if (fn == 0xF05F970C || fn == 0xF05F9C22 || fn == 0xF05FAB9A) m.write_guest8(c.reg(4), 0x00);
+    return false;
+  });
+  // PATCH (deep sleep): the idle task (0xF05EF4A3) calls 0xF010B5D4, which copies a routine to SRAM (0x080038BC) that
+  // flushes the caches, hands over to the boot ROM (0xFFFF0814, the standby entry) and waits for the DSP semaphore. Not
+  // modelled. Run the ordinary WFI routine 0xF0705C00 instead.
+  m.cpu.add_exec_hook(0xF010B5D4, [](Arm926& c) {
+    c.set_reg(0, 0);
+    c.set_pc(0xF0705C00u);  // the kernel's ARM WFI routine (drain write buffer, wait for interrupt); returns via lr
     return true;
   });
   // PATCH (kernel microsecond delay): 0xF0310BC2(us) busy-waits on the free-running counter at 0x20039480 (about 300

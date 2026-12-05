@@ -131,3 +131,9 @@ TAURUS_INTSUM, TAURUS_INTLOG, TAURUS_SEMLOG.
   UI tasks (0x13..0x20) run their MCUSW1 start-up and then never send an ISI message. No idle screen yet ([screenshot, not in repo]: white).
 - Next blocker: whatever starts the Series 40 UI. Candidates: replies from device 0x7C to the MTC requests (res 0x15 msg 0x7A/0x7C) and the
   0x6F41 message for object 0x42; file-system/PMM state (FILE_TASK). See docs/kernel.md "Session 4".
+
+## Session 5 (2026-12-05): MTC NORMAL, idle works, UI not yet drawn
+Boot reaches the Nokia logo, MTC state 1 (NORMAL; self-test patch), and then the system idles correctly (deep sleep replaced by WFI,
+timer-0 handshake answered). Screen stays on the logo (final frame /private/tmp/claude-501/s/276442719334/scratchpad/g_4.ppm).
+Blocker: the S40 UI task waits for a CORE_LO flag message (res 0x17 id 0x21, flag 0x10) and MTC waits for modem replies to 0x7A/0x7C.
+Details in docs/kernel.md "Session 5". ISI injector and debug env vars documented there.

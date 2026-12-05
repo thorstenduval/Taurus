@@ -105,6 +105,46 @@ void install_fw_hooks(Raps2& m) {
         m.fw_log("OS", s);
         return false;
       });
+  // TAURUS_HEXAT="pc:reg:len" (hex pc, decimal reg, len bytes): print memory at [reg] each time pc executes (debug).
+  if (const char* e = std::getenv("TAURUS_HEXAT")) {
+    unsigned pc = 0, reg = 0, len = 16;
+    if (std::sscanf(e, "%x:%u:%u", &pc, &reg, &len) >= 2 && reg < 16)
+      m.cpu.add_exec_hook(pc, [&m, reg, len](Arm926& c) {
+        std::vector<u8> b(len);
+        m.read_guest(c.reg(static_cast<int>(reg)), b.data(), len);
+        u8 task = 0xFF;
+        m.read_guest(0xD9C332A6, &task, 1);
+        std::string s;
+        char t[8];
+        for (u8 x : b) { std::snprintf(t, sizeof t, " %02x", x); s += t; }
+        std::printf("HEXAT i=%llu task=%02x pc=%08x r%u=%08x:%s\n", static_cast<unsigned long long>(c.instr_count()), task, c.pc(), reg, c.reg(static_cast<int>(reg)), s.c_str());
+        return false;
+      });
+  }
+  // TAURUS_MTCSTATE=n: override the start-up state chosen by MTC_CTRL (0xF0371B64 result, used at 0xF0371D78).
+  if (const char* e = std::getenv("TAURUS_MTCSTATE")) {
+    u32 v = static_cast<u32>(std::strtoul(e, nullptr, 0));
+    m.cpu.add_exec_hook(0xF0371D78, [v](Arm926& c) { std::printf("MTCSTATE: start-up state was %u (override %u)\n", c.reg(0), v); c.set_reg(0, v); return false; });
+  }
+  // TAURUS_REGAT=pc[,pc...] (hex): print r0-r3, sp[0..1], lr every time one of the pcs executes (debug).
+  if (const char* e = std::getenv("TAURUS_REGAT")) {
+    std::string all = e;
+    size_t pos = 0;
+    while (pos < all.size()) {
+      size_t end = all.find(',', pos);
+      if (end == std::string::npos) end = all.size();
+      u32 pc = static_cast<u32>(std::strtoul(all.substr(pos, end - pos).c_str(), nullptr, 16));
+      pos = end + 1;
+      m.cpu.add_exec_hook(pc, [&m](Arm926& c) {
+        u8 task = 0xFF;
+        m.read_guest(0xD9C332A6, &task, 1);
+        std::printf("REGAT i=%llu task=%02x pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp0=%08x sp1=%08x lr=%08x\n",
+                    static_cast<unsigned long long>(c.instr_count()), task, c.pc(), c.reg(0), c.reg(1), c.reg(2), c.reg(3),
+                    m.read_guest32(c.reg(13)), m.read_guest32(c.reg(13) + 4), c.reg(14));
+        return false;
+      });
+    }
+  }
   if (code_matches(m, kAdaPrintf, 0xA1200 + 0x1908, 32)) add_printf_hook(m, kAdaPrintf, "ADA");
   else TLOG(log::Cat::fw, log::Level::Warn, "ADA printf hook not installed: code mismatch");
 

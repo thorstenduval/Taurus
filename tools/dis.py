@@ -3,7 +3,7 @@
 import sys
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB, CS_MODE_ARM
 P = {'ada': ('000a0e00_ADA.bin', 0x08001000, 0), 'ldr': ('000a4000_RAP3NAND.bin', 0x10010400, 0),
-     'k': ('005e0000_MCUSW.bin', 0xF0100400, 0)}
+     'k': ('005e0000_MCUSW.bin', 0xF0100400, 0), 'f3': ('010e0000_MCUSW1.bin', 0xF3000400, 0)}
 name, off = sys.argv[1], int(sys.argv[2], 16)
 cnt = int(sys.argv[3]) if len(sys.argv) > 3 else 40
 arm = len(sys.argv) > 4

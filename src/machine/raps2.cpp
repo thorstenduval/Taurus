@@ -10,6 +10,7 @@
 #include "boot/bootrom.h"
 #include "common/log.h"
 #include "boot/hle_patches.h"
+#include "boot/hle_inject.h"
 #include "debug/fwhooks.h"
 
 namespace taurus {
@@ -186,6 +187,8 @@ void Raps2::build_memory_map() {
   // 0x20039280: OS tick timer (kernel init at MCUSW 0xF05DF67E: +0x0C = 0x493 period, +0x10 = 0xE0000000 control).
   // The period counts the same 38.4 MHz clock as the counter at 0x20039480 (0x493+1 = one 32.768 kHz period).
   // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
+  // 0x20038B20: semaphore taken by the deep-sleep routine copied to SRAM (kernel 0xF010B5D4 -> 0x080038BC: waits for >= 1).
+  p3->preset(0x20038B20, 1);
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
     // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),
@@ -203,6 +206,8 @@ void Raps2::build_memory_map() {
     if (addr == 0x200392A8) timer_set(0, static_cast<int32_t>(val), true);
   };
   p3->override_read_fn(0x200392A4, [this](u32) { return static_cast<u32>(timer_value(0)); });
+  // Timer 0 sync handshake (kernel 0xF05DF6A4: writes 1 to +0x18, waits for +0x20 == 5, writes 0 when done).
+  p3->override_read_fn(0x200392A0, [p3](u32) { return p3->stored(0x20039298) == 1 ? 5u : 0u; });
   // 0x20030910: status of a peripheral at 0x20030900 (kernel init 0xF0600980: writes +0x24 = 0x8080, then spins on
   // bit 0). Unknown device; report ready.
   p3->override_read_fn(0x20030908, [this](u32) { return i2c_status_; });
@@ -263,6 +268,7 @@ void Raps2::power_on() {
   boot::install(*this);
   dbg::install_fw_hooks(*this);
   boot::install_hle_patches(*this);
+  boot::install_isi_injector(*this);
 }
 
 void Raps2::fatal(const std::string& msg) {
@@ -327,6 +333,19 @@ Raps2::Stop Raps2::run(u64 max_insns) {
       } else if (t == trace_task_) {
         u32 pc = cpu.pc();
         std::printf("TT %llu %08x\n", static_cast<unsigned long long>(cpu.instr_count()), pc);
+      }
+    }
+    static const u32 watch_va = std::getenv("TAURUS_WATCH") ? static_cast<u32>(std::strtoul(std::getenv("TAURUS_WATCH"), nullptr, 16)) : 0;
+    static u8 watch_last = 0;
+    if (watch_va && cpu.instr_count() >= trace_from_) {  // debug: report every change of one guest byte (single-steps)
+      budget = 1;
+      u8 v = 0;
+      if (read_guest(watch_va, &v, 1) && v != watch_last) {
+        u8 t = 0xFF;
+        read_guest(0xD9C332A6, &t, 1);
+        std::printf("WATCH %08x %02x -> %02x insn=%llu task=%02x pc=%08x lr=%08x\n", watch_va, watch_last, v,
+                    static_cast<unsigned long long>(cpu.instr_count()), t, cpu.pc(), cpu.reg(14));
+        watch_last = v;
       }
     }
     if (trace_pc) {

@@ -314,6 +314,38 @@ int main(int argc, char** argv) {
   if (std::getenv("TAURUS_TASKS"))
     for (int i = 0; i < 256; ++i)
       if (m.task_hist_[i]) std::printf("TASK %02x: %llu slices last pc=%08x lr=%08x\n", i, static_cast<unsigned long long>(m.task_hist_[i]), m.task_last_pc_[i], m.task_last_lr_[i]);
+  if (const char* vd = std::getenv("TAURUS_VDUMP")) {  // debug: dump guest VA range lo:hi (hex) to file "vd" (path in TAURUS_VDUMP, range in TAURUS_VDUMP_RANGE)
+    taurus::u32 lo = 0xD8000000u, hi = 0xDC000000u;
+    if (const char* r = std::getenv("TAURUS_VDUMP_RANGE")) std::sscanf(r, "%x:%x", &lo, &hi);
+    if (FILE* f = std::fopen(vd, "wb")) {
+      std::vector<taurus::u8> pg(4096);
+      for (taurus::u32 a = lo; a < hi; a += 4096) {
+        if (!m.read_guest(a, pg.data(), pg.size())) std::fill(pg.begin(), pg.end(), 0);
+        std::fwrite(pg.data(), 1, pg.size(), f);
+      }
+      std::fclose(f);
+    }
+  }
+  if (std::getenv("TAURUS_ISADUMP"))  // debug: per-task ISA objects with their subscription lists
+    for (taurus::u32 t = 0; t < 0x4b; ++t) {
+      taurus::u32 d = m.read_guest32(0xD9C3F350 + t * 4);
+      if (!d || d < 0xD0000000u) continue;
+      taurus::u32 rom = d;
+      taurus::u32 tab = m.read_guest32(rom + 4), cnt = m.read_guest32(rom + 0x14) & 0xFFFF;
+      std::printf("ISA task %02x desc=%08x rom=%08x objs=%08x n=%u\n", t, d, rom, tab, cnt);
+      for (taurus::u32 i = 0; i < cnt && i < 64; ++i) {
+        taurus::u32 o = tab + i * 16, sub = m.read_guest32(o + 4);
+        std::printf("  obj %02x handler=%08x sub=%08x:", m.read_guest32(o + 0xC) & 0xFF, m.read_guest32(o + 8), sub);
+        for (int k = 0; k < 3 && sub; ++k) {
+          taurus::u32 arr = m.read_guest32(sub + 4 * k);
+          if (!arr) break;
+          std::printf(" [");
+          for (int j = 0; j < 24; ++j) { taurus::u32 v = 0; taurus::u8 b[2] = {}; m.read_guest(arr + j * 2, b, 2); v = b[0] | (b[1] << 8); if (!v && j) break; std::printf("%04x ", v); }
+          std::printf("]");
+        }
+        std::printf("\n");
+      }
+    }
   const char* reason = "?";
   switch (why) {
     case taurus::Raps2::Stop::MaxInsns: reason = "instruction limit reached"; break;
