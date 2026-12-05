@@ -230,3 +230,19 @@ LCDDUMP lines now print task id and PC of the frame completion.
 - New debug vars: TAURUS_BUDGET (slice size), TAURUS_OSBT, TAURUS_NOFAKE, TAURUS_FORCEPHASE (not a fix, causes ComMgr panic), TAURUS_MODEMLOG (log everything sent to 0x7C), TAURUS_DMADUMP=prefix (raw LCD DMA sources, with TAURUS_DMALOG), extended TAURUS_ISADUMP / TAURUS_REGAT.
 - Result: task 0x18 pushes LCD frames but they are black (frame 3/5 all zero, frame 4 has a 236x~130 band of value 0x000001 near the bottom). The 0xF319B3E2 call repeats with r0=0 and does not start a screen. Next blocker: find what the S40 UI needs to leave the black state (likely MTC mode / startup-reason or SIM/security state messages to UI 0x18; messages to 0x7C seen in TAURUS_MODEMLOG may hint at expected modem answers).
 - --press keys (power, ok, call) produced no visible change yet.
+
+## Session 7: C: drive HLE, UI still black
+
+- tools/cnt_image.py builds a FAT16 image (firmware/rm540_11.00/c_drive.img) from the BB5 content image
+  (fpsimage block type 0x30, sub[13:21] = len, addr). hle_patches.cpp serves it as drive 0 (C:) through the
+  kernel media API: read 0xF034092E / write 0xF03409E6 (drive, lsn, count, buf; return 0 = success), open
+  0xF0340884, capacity 0xF0340BA2. Sector 0 is a synthetic MBR (type 0x06, partition start 0x80); the kernel
+  rejects a bare FAT boot sector. Drives 3/4 are the PMM: never intercept. Debug: TAURUS_CDLOG, TAURUS_CDRIVEID,
+  TAURUS_NOCDRIVE, TAURUS_FSLOG (file opens), TAURUS_BTAT (stack backtrace at pc), TAURUS_ADC1 (Pearl ADC ch 1).
+- Result: C: mounts, UI/MTC startup goes much further. ADC channel 1 now defaults to 0x300 (energy task
+  measured 0 forever before).
+- ISA_DYNSW (S40 libs: libs40sa.so etc.) lives at C:\predefdynsw; no DYNSW access/dlopen was observed yet.
+- UI creates windows and cycles display on/off, but never allocates surfaces: frames stay black
+  ([screenshot, not in repo]). Keys do nothing (IRQ 0xCD never enabled; 0xCE is).
+- Next leads: why dlopen of the S40 libs is never attempted (startup-control server 0xF33DE9A4 reads
+  ui_startup_ctrl.txt; energy indication flag 0x10), keypad IRQ decoding.

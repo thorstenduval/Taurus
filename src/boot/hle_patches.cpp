@@ -8,6 +8,11 @@
 #include "common/log.h"
 #include "machine/raps2.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
 namespace taurus {
 namespace boot {
 
@@ -86,8 +91,106 @@ void install_loader_patches(Raps2& m) {
   TLOG(log::Cat::boot, log::Level::Info, "HLE: loader patches installed (%d delay loops in RAP3NAND)", n);
 }
 
+
+// PATCH (C: drive): the kernel's FAT layer reads/writes sectors through 0xF034092E (read) and 0xF03409E6 (write)
+// with (r0 = drive id, r1 = first sector, r2 = count, r3 = buffer); both return 0 on success. Drive 3 is the user flash
+// volume (C:, XSR partition 0x0A, STL on top of the OneNAND). A fresh flash has an empty STL, so the kernel would
+// format it and the S40 UI finds none of its predef* files (variant_defaults.wbxml, ...). We serve drive 3 from a host
+// FAT16 image built from the content image of the firmware package (tools/cnt_image.py), kept in host memory
+// (writes are not persistent). Without the image file the real path runs.
+static std::vector<u8>* load_cdrive() {
+  static std::vector<u8> img;
+  static bool tried = false;
+  if (tried) return img.empty() ? nullptr : &img;
+  tried = true;
+  std::vector<std::string> cands;
+  if (const char* e = std::getenv("TAURUS_CDRIVE")) cands.push_back(e);
+  cands.push_back("firmware/rm540_11.00/c_drive.img");
+  cands.push_back("../firmware/rm540_11.00/c_drive.img");
+  for (const std::string& c : cands)
+    if (std::FILE* f = std::fopen(c.c_str(), "rb")) {
+      std::fseek(f, 0, SEEK_END);
+      long n = std::ftell(f);
+      std::fseek(f, 0, SEEK_SET);
+      img.resize(static_cast<size_t>(n));
+      if (std::fread(img.data(), 1, img.size(), f) != img.size()) img.clear();
+      std::fclose(f);
+      if (!img.empty()) { TLOG(log::Cat::boot, log::Level::Info, "HLE: C: drive image %s (%zu bytes)", c.c_str(), img.size()); break; }
+    }
+  return img.empty() ? nullptr : &img;
+}
+
+static const u32 kCDrive = std::getenv("TAURUS_CDRIVEID") ? static_cast<u32>(std::strtoul(std::getenv("TAURUS_CDRIVEID"), nullptr, 0)) : 0;
+
+static void install_cdrive_hle(Raps2& m) {
+  if (std::getenv("TAURUS_NOCDRIVE") || !load_cdrive()) return;
+  // open(drive) 0xF0340884: mark the drive as mounted with the geometry of an XSR volume (entry layout as filled by
+  // 0xF03408C6..EC: +0 u32 bytes/sector, +4/+6/+8/+0xA u16 sector/page counts, +0xC drive id, +0xD mounted flag).
+  m.cpu.add_exec_hook(0xF0340884, [&m](Arm926& c) {
+    if (c.reg(0) != kCDrive) return false;
+    const u32 tbl = 0xD967AADC;
+    for (u32 i = 0; i < 7; ++i) {
+      u32 e = tbl + i * 16;
+      u8 id = 0;
+      m.read_guest(e + 0xC, &id, 1);
+      if (id != kCDrive) continue;
+      const u32 geo[3] = {512, 0x00040004, 0x00400040};
+      for (u32 k = 0; k < 12; ++k) m.write_guest8(e + k, static_cast<u8>(geo[k / 4] >> ((k % 4) * 8)));
+      m.write_guest8(e + 0xD, 1);
+    }
+    c.set_reg(0, 0);
+    c.set_pc(c.reg(14));
+    return true;
+  });
+  // drive info 0xF0340B54(drive, out): out[0] = capacity in sectors = XSR partition geometry * percentage. Partition 8
+  // (C:) does not exist in our synthetic XSR table, so the capacity is 0 and the mount check 0xF01F90E2..1A rejects the
+  // volume (0x3C) and formats it. Report the size of the host image (plus the MBR gap) instead.
+  m.cpu.add_exec_hook(0xF0340BA2, [&m](Arm926& c) {
+    u8 id = 0;
+    m.read_guest(0xD967AADCu + c.reg(5) * 16 + 0xC, &id, 1);
+    if (id == kCDrive) c.set_reg(0, static_cast<u32>(load_cdrive()->size() / 512) + 0x100);
+    return false;
+  });
+  for (int wr = 0; wr < 2; ++wr)
+    m.cpu.add_exec_hook(wr ? 0xF03409E6u : 0xF034092Eu, [&m, wr](Arm926& c) {
+      if (c.reg(0) != kCDrive) return false;
+      std::vector<u8>& img = *load_cdrive();
+      // The kernel expects an MBR in sector 0 (0xF01F8F46: partition type at +0x1C2 must pass 0xF01F5D32) and the FAT16
+      // boot sector at the partition start; the content image is the bare volume, so we put it behind a synthetic MBR.
+      const u32 kStart = 0x80;
+      u32 lsn = c.reg(1), n = c.reg(2), buf = c.reg(3);
+      static const bool cdlog = std::getenv("TAURUS_CDLOG") != nullptr;
+      if (cdlog) std::printf("CDRIVE %s lsn=%u n=%u buf=%08x i=%llu\n", wr ? "write" : "read", lsn, n, buf, static_cast<unsigned long long>(c.instr_count()));
+      u64 vol_secs = img.size() / 512;
+      if (static_cast<u64>(lsn) + n > kStart + vol_secs) { c.set_reg(0, 1); c.set_pc(c.reg(14)); return true; }
+      for (u32 k = 0; k < n; ++k) {
+        u32 sec = lsn + k;
+        u8 tmp[512] = {};
+        const u8* p = tmp;
+        if (sec == 0) {
+          tmp[0x1BE] = 0x80; tmp[0x1BF] = 0xFE; tmp[0x1C0] = 0xFF; tmp[0x1C1] = 0xFF; tmp[0x1C2] = 0x06;
+          tmp[0x1C3] = 0xFE; tmp[0x1C4] = 0xFF; tmp[0x1C5] = 0xFF;
+          u32 st = kStart, sz = static_cast<u32>(vol_secs);
+          for (int b = 0; b < 4; ++b) { tmp[0x1C6 + b] = static_cast<u8>(st >> (8 * b)); tmp[0x1CA + b] = static_cast<u8>(sz >> (8 * b)); }
+          tmp[0x1FE] = 0x55; tmp[0x1FF] = 0xAA;
+        } else if (sec >= kStart) {
+          p = &img[static_cast<size_t>(sec - kStart) * 512];
+        }
+        if (wr) {
+          if (sec >= kStart) for (u32 i = 0; i < 512; ++i) img[static_cast<size_t>(sec - kStart) * 512 + i] = static_cast<u8>(m.read_guest32(buf + k * 512 + (i & ~3u)) >> ((i & 3) * 8));
+        } else {
+          for (u32 i = 0; i < 512; ++i) m.write_guest8(buf + k * 512 + i, p[i]);
+        }
+      }
+      c.set_reg(0, 0);
+      c.set_pc(c.reg(14));
+      return true;
+    });
+}
+
 void install_hle_patches(Raps2& m) {
   synthesize_xsr_metadata(m.nand);
+  install_cdrive_hle(m);
   // PATCH (temporary): kernel 0xF0286850 deletes the power-registry entry (0x4E, 0x80) that the module init message
   // (0xC012 -> 0xF027C9FF -> 0xF027D974) would have created; our boot reaches the power-on request first and the
   // delete asserts (hw_reset_generate(13)). Skip the delete.

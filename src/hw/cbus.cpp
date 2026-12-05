@@ -17,6 +17,8 @@ Pearl::Pearl() {
   set_adc(2, 0x200);   // battery voltage (channel 2); ADA accepts 0x7C..0x2B6
   set_adc(8, 0x300);   // channel 8: ADA skips its charging loop when (value - 0x3C) >= 0x168
   set_adc(9, 0x100);   // BSI
+  set_adc(1, 0x300);   // channel 1 (charger/energy sample): non-zero lets the energy task leave its measuring state
+  if (const char* e = std::getenv("TAURUS_ADC1")) set_adc(1, static_cast<u16>(std::strtoul(e, nullptr, 0)));
   set_adc(3, 0x200);   // channel 3 (battery temperature?): the kernel's energy task re-measures forever while it reads 0
 }
 

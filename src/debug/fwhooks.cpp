@@ -151,6 +151,46 @@ void install_fw_hooks(Raps2& m) {
       });
     }
   }
+  // TAURUS_FSLOG=1: log the path of every file open (kernel 0xF0336A3A(wide path, flags, mode)).
+  if (std::getenv("TAURUS_FSLOG"))
+    m.cpu.add_exec_hook(0xF0336A3A, [&m](Arm926& c) {
+      std::string s;
+      for (u32 i = 0; i < 200; ++i) {
+        u32 ch = m.read_guest32(c.reg(0) + (i & ~1u)) >> ((i & 1) * 16) & 0xFFFF;
+        if (!ch) break;
+        s += static_cast<char>(ch < 128 ? ch : '?');
+      }
+      u8 task = 0xFF;
+      m.read_guest(0xD9C332A6, &task, 1);
+      std::printf("FSOPEN i=%llu task=%02x flags=%x %s\n", static_cast<unsigned long long>(c.instr_count()), task, c.reg(1), s.c_str());
+      return false;
+    });
+  // TAURUS_BTAT=pc[,pc...] (hex): print plausible return addresses on the stack each time a pc executes (debug).
+  if (const char* e = std::getenv("TAURUS_BTAT")) {
+    std::string all = e;
+    size_t pos = 0;
+    while (pos < all.size()) {
+      size_t end = all.find(',', pos);
+      if (end == std::string::npos) end = all.size();
+      u32 pc = static_cast<u32>(std::strtoul(all.substr(pos, end - pos).c_str(), nullptr, 16));
+      pos = end + 1;
+      m.cpu.add_exec_hook(pc, [&m](Arm926& c) {
+        u8 task = 0xFF;
+        m.read_guest(0xD9C332A6, &task, 1);
+        u8 mem[16] = {};
+        m.read_guest(c.reg(1), mem, sizeof mem);
+        std::printf("BTAT i=%llu task=%02x pc=%08x lr=%08x r0=%08x r1=%08x r2=%08x [", static_cast<unsigned long long>(c.instr_count()), task, c.pc(), c.reg(14), c.reg(0), c.reg(1), c.reg(2));
+        for (u8 b : mem) std::printf("%02x", b);
+        std::printf("]:");
+        for (u32 o = 0; o < 0x300; o += 4) {
+          u32 w = m.read_guest32(c.reg(13) + o);
+          if ((w & 1) && ((w >= 0xF0100000u && w < 0xF0900000u) || (w >= 0xF3000000u && w < 0xF3F00000u))) std::printf(" %08x", w);
+        }
+        std::printf("\n");
+        return false;
+      });
+    }
+  }
   if (code_matches(m, kAdaPrintf, 0xA1200 + 0x1908, 32)) add_printf_hook(m, kAdaPrintf, "ADA");
   else TLOG(log::Cat::fw, log::Level::Warn, "ADA printf hook not installed: code mismatch");
 

@@ -140,3 +140,7 @@ Details in docs/kernel.md "Session 5". ISI injector and debug env vars documente
 
 ## Session 6
 Boot now runs MTC NORMAL past all groups (ComMgr/0x7C routable fix + skip_cycles slice-end fix), UI task 0x18 starts, ~680 OS messages, stable 400M insns. LCD frames after the logo are still black ([screenshot, not in repo]). Next blocker: why UI 0x18 draws nothing; see docs/kernel.md Session 6.
+
+## Session 7 summary
+C: drive (FAT16 from the content image) is HLE-mounted; boot reaches UI task activity but the screen is still black.
+See docs/kernel.md "Session 7". Next blocker: S40 UI never draws (no dlopen of DYNSW libs seen); keypad IRQ undecoded.

@@ -47,8 +47,9 @@ u32 Intc::read(u32 addr, int size) {
 void Intc::write(u32 addr, u32 val, int size) {
   u32 off = addr - kBase;
   switch (off) {
-    case 0x0C: if (val < kSources) en_[val] = true; update(); break;
+    case 0x0C: if (val < kSources) en_[val] = true; if (getenv("TAURUS_INTLOG")) printf("INTC enable %u\n", val); update(); break;
     case 0x10:
+      if (getenv("TAURUS_INTLOG")) printf("INTC disable %x\n", val);
       if (val == 0xFFFFFFFFu) for (bool& e : en_) e = false;
       else if (val < kSources) en_[val] = false;
       update();
