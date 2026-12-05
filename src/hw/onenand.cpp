@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <cstdio>
 #include "hw/onenand.h"
 
 #include <algorithm>
@@ -178,6 +180,9 @@ void OneNand::execute(u16 cmd) {
   u32 nsec = bsc ? bsc : 4;
   size_t pidx = static_cast<size_t>(blk) * kPagesPerBlock + page;
   TLOG(Cat::onenand, Level::Debug, "cmd 0x%04x blk=%u page=%u bsa=%u bsc=%u fsa=%u", cmd, blk, page, bsa, bsc, fsa);
+  static const bool nandlog = std::getenv("TAURUS_NANDLOG") != nullptr;
+  if (nandlog && (cmd == 0 || cmd == 0xE || cmd == 0xC) && blk >= 300 && blk < 400)
+    std::printf("NANDRD blk=%u page=%u cmd=%x pc=%08x\n", blk, page, cmd, pc());
   switch (cmd) {
     case 0x000C:    // (cache read end, same treatment)
     case 0x000E:    // cache-read load issued by the kernel's XSR driver (MCUSW 0xF02023EC): treated as a plain load

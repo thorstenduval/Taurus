@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "debug/fwhooks.h"
 
 #include <cstdio>
@@ -156,13 +157,17 @@ void install_fw_hooks(Raps2& m) {
     m.cpu.add_exec_hook(0xF0336A3A, [&m](Arm926& c) {
       std::string s;
       for (u32 i = 0; i < 200; ++i) {
-        u32 ch = m.read_guest32(c.reg(0) + (i & ~1u)) >> ((i & 1) * 16) & 0xFFFF;
+        u32 a = c.reg(0) + i * 2; u32 ch = (m.read_guest32(a & ~3u) >> ((a & 2) * 8)) & 0xFFFF;
         if (!ch) break;
         s += static_cast<char>(ch < 128 ? ch : '?');
       }
       u8 task = 0xFF;
       m.read_guest(0xD9C332A6, &task, 1);
       std::printf("FSOPEN i=%llu task=%02x flags=%x %s\n", static_cast<unsigned long long>(c.instr_count()), task, c.reg(1), s.c_str());
+      static std::unordered_set<u32> ret_hooked;  // log the result at each distinct return site
+      u32 lr = c.reg(14) & ~1u;
+      if (std::getenv("TAURUS_FSRES") && ret_hooked.insert(lr).second)
+        c.add_exec_hook(c.reg(14) & ~1u, [](Arm926& cc) { std::printf("FSRES i=%llu r0=%08x\n", static_cast<unsigned long long>(cc.instr_count()), cc.reg(0)); return false; });
       return false;
     });
   // TAURUS_BTAT=pc[,pc...] (hex): print plausible return addresses on the stack each time a pc executes (debug).

@@ -144,3 +144,8 @@ Boot now runs MTC NORMAL past all groups (ComMgr/0x7C routable fix + skip_cycles
 ## Session 7 summary
 C: drive (FAT16 from the content image) is HLE-mounted; boot reaches UI task activity but the screen is still black.
 See docs/kernel.md "Session 7". Next blocker: S40 UI never draws (no dlopen of DYNSW libs seen); keypad IRQ undecoded.
+
+## Session 8 summary
+Boot reaches UI start-up phase 0x82; the UI still draws nothing (black frames). TAURUS_SIMREADY=1 gets past UI object 0x08;
+UI object 0x07 is now the stall point. Keypad matrix read modelled (key map guessed, unverified). Windowed 40 s run OK, ctest passes.
+See docs/kernel.md Session 8.

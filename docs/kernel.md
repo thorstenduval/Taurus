@@ -246,3 +246,16 @@ LCDDUMP lines now print task id and PC of the frame completion.
   ([screenshot, not in repo]). Keys do nothing (IRQ 0xCD never enabled; 0xCE is).
 - Next leads: why dlopen of the S40 libs is never attempted (startup-control server 0xF33DE9A4 reads
   ui_startup_ctrl.txt; energy indication flag 0x10), keypad IRQ decoding.
+
+## Session 8 (2026-12-05): SIMSON gate, keypad matrix, UI start-up stuck on object 0x07
+- Debug aids: TAURUS_FSRES (open results after FSLOG), TAURUS_NANDLOG (OneNAND reads, blocks 300-399); FSLOG wide-char decoding fixed.
+- UI object 0x08 on task 0x18 waits on the SIMSON server (task 0x3c) state byte polled by kernel fn 0xF044FC9A. Experiment
+  TAURUS_SIMREADY=n forces r0=n there when it returns 0; with it the UI start-up batch (12 objs) advances to object 0x07
+  (handler 0xF33DB861, ctx 0xD9C8A9A4), whose sub-state byte (ctx+0x79) goes 0 -> 2 -> 0xa -> 0xb and then it stays at phase state 2.
+  It received events 0x1f03, 0x0e91, 0x3501, 0x0812 (MTC reply 12 07 63) and still defers its ack. The missing event is unidentified.
+- Keypad: GPIO pin table 0xF081A9D4, scan 0xF01F0C04, matrix read at 0x20038224 (modelled in raps2.cpp: rows idle high, key pulls
+  row low when its column output is low; GPIO out shadow via 0x20031CC4/CC8). Key->(row,col) table is a GUESS, unverified. An all-pressed read
+  overflowed a stack buffer at 0xF01F0D8A (hw_reset 34), so idle must read 0xFFFFFFFF.
+- Injecting CORE_LO 0x1721 (energy flag 0x10) and TAURUS_FORCEPHASE do not help (the latter panics).
+- Frames are still black ([screenshot, not in repo]). Next blocker: what object 0x07 waits for
+  (watch ctx+0x79 and messages to/from tasks 0x46/0x2a/0x3c around insn 226M-229M).

@@ -93,6 +93,8 @@ class Raps2 {
   u64 sample_lo_ = 0, sample_hi_ = 0;
   bool task_sampling_ = false;
   u32 i2c_status_ = 0;
+  u32 gpio_out_ = 0xFFFFFFFFu;  // output latch of the 0x20031C00 GPIO block (keypad column drive)
+  u32 keypad_matrix_read() const;
   int trace_task_ = -1;
   int last_task_ = -1;
   u64 trace_from_ = 0;

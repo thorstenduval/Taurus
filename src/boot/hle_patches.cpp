@@ -302,6 +302,17 @@ void install_hle_patches(Raps2& m) {
       if (c.reg(6) != c.reg(7)) { std::printf("FORCEPHASE: %u of %u objects done\n", c.reg(7), c.reg(6)); c.set_reg(7, c.reg(6)); }
       return false;
     });
+  // EXPERIMENT (TAURUS_SIMREADY=n): kernel 0xF044FC9A(0) is polled by the UI (object 0x08 of UI_TASK, MCUSW1 0xF33D8FAE) until it
+  // returns 1 or 3; it reads the state byte of the SIMSON/security state machine, which stays in state 4 without a modem.
+  if (const char* e = std::getenv("TAURUS_SIMREADY")) {
+    u32 v = static_cast<u32>(std::strtoul(e, nullptr, 0));
+    m.cpu.add_exec_hook(0xF044FC9A, [v](Arm926& c) {
+      if (c.reg(0) != 0) return false;
+      c.set_reg(0, v);
+      c.set_pc(c.reg(14));
+      return true;
+    });
+  }
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

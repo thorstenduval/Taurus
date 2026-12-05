@@ -53,6 +53,27 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
   }
 }
 
+// Keypad matrix: 4 columns (output pins 0x28,0x29,0x2B,0x2C = GPIO bits 8,9,11,12) x 7 rows (input pins 0x20-0x25,0x27 = bits
+// 0-5,7); a key pulls its row bit low while its column is driven low. The scan code (kernel 0xF01F0C04) numbers keys row*4+col.
+// ASSIGNMENT OF KEYS TO (row,col) IS A GUESS until the key code table is decoded.
+static const struct { Key k; int row, col; } kKeyMatrix[] = {
+  {Key::SoftLeft, 0, 0}, {Key::SoftRight, 0, 1}, {Key::Up, 0, 2}, {Key::Down, 0, 3},
+  {Key::Left, 1, 0}, {Key::Right, 1, 1}, {Key::Ok, 1, 2}, {Key::Call, 1, 3},
+  {Key::End, 2, 0}, {Key::Clear, 2, 1}, {Key::Num1, 2, 2}, {Key::Num2, 2, 3},
+  {Key::Num3, 3, 0}, {Key::Num4, 3, 1}, {Key::Num5, 3, 2}, {Key::Num6, 3, 3},
+  {Key::Num7, 4, 0}, {Key::Num8, 4, 1}, {Key::Num9, 4, 2}, {Key::Star, 4, 3},
+  {Key::Num0, 5, 0}, {Key::Hash, 5, 1},
+};
+
+u32 Raps2::keypad_matrix_read() const {
+  static const int kColBit[4] = {8, 9, 11, 12};
+  static const int kRowBit[7] = {0, 1, 2, 3, 4, 5, 7};
+  u32 v = 0xFFFFFFFFu;
+  for (const auto& e : kKeyMatrix)
+    if (keypad.down(e.k) && !((gpio_out_ >> kColBit[e.col]) & 1)) v &= ~(1u << kRowBit[e.row]);
+  return v;
+}
+
 UnknownDevice* Raps2::add_stub(const char* name, u32 base, u32 size) {
   auto d = std::make_unique<UnknownDevice>(name);
   d->set_pc_provider([this] { return cpu.pc(); });
@@ -204,6 +225,10 @@ void Raps2::build_memory_map() {
   p3->preset(0x20038B20, 1);
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
+    // GPIO output latches used by the keypad matrix scan (kernel 0xF0370EF8: level 1 -> write the pin bit to +0xC4, level 0
+    // -> write it to +0xC8 of the 0x20031C00 block). The four column pins are bits 8, 9, 11, 12.
+    if (addr == 0x20031CC4) gpio_out_ |= val;
+    if (addr == 0x20031CC8) gpio_out_ &= ~val;
     // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),
     // +0x24 command (bit 0 = go). Every transfer is acknowledged and completes after a short delay (status bit 0 = done,
     // handler 0xF0601B30 calls the client callback with "ok"); read data is not modelled (buffers stay as they are).
@@ -218,6 +243,9 @@ void Raps2::build_memory_map() {
     if (addr == 0x200392A4) timer_set(0, static_cast<int32_t>(val), false);
     if (addr == 0x200392A8) timer_set(0, static_cast<int32_t>(val), true);
   };
+  // 0x20038224: GPIO input levels. Keypad rows are bits 0-5 and 7 (pins 0x20..0x27, active low when a key of a driven
+  // column is down); everything else reads high.
+  p3->override_read_fn(0x20038224, [this](u32) { return keypad_matrix_read(); });
   p3->override_read_fn(0x200392A4, [this](u32) { return static_cast<u32>(timer_value(0)); });
   // Timer 0 sync handshake (kernel 0xF05DF6A4: writes 1 to +0x18, waits for +0x20 == 5, writes 0 when done).
   p3->override_read_fn(0x200392A0, [p3](u32) { return p3->stored(0x20039298) == 1 ? 5u : 0u; });
