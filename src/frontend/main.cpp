@@ -333,9 +333,10 @@ int main(int argc, char** argv) {
       taurus::u32 rom = d;
       taurus::u32 tab = m.read_guest32(rom + 4), cnt = m.read_guest32(rom + 0x14) & 0xFFFF;
       std::printf("ISA task %02x desc=%08x rom=%08x objs=%08x n=%u\n", t, d, rom, tab, cnt);
-      for (taurus::u32 i = 0; i < cnt && i < 64; ++i) {
+      for (taurus::u32 i = 0; i < cnt && i < 512; ++i) {
         taurus::u32 o = tab + i * 16, sub = m.read_guest32(o + 4);
-        std::printf("  obj %02x handler=%08x sub=%08x:", m.read_guest32(o + 0xC) & 0xFF, m.read_guest32(o + 8), sub);
+        if (!m.read_guest32(o)) continue;
+        std::printf("  [%u] obj %02x state=%u ctx=%08x handler=%08x sub=%08x:", i, m.read_guest32(o + 0xC) & 0xFF, (m.read_guest32(o + 0xC) >> 16) & 0xFF, m.read_guest32(o), m.read_guest32(o + 8), sub);
         for (int k = 0; k < 3 && sub; ++k) {
           taurus::u32 arr = m.read_guest32(sub + 4 * k);
           if (!arr) break;

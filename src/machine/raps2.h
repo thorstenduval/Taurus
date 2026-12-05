@@ -57,7 +57,7 @@ class Raps2 {
 
   // Cycle counter: executed instructions plus fast-forwarded idle time.
   // Account for time spent in code the emulator skipped (HLE delay loops).
-  void skip_cycles(u64 n) { idle_skip_ += n; }
+  void skip_cycles(u64 n) { idle_skip_ += n; cpu.request_stop(); }  // end the slice so due device events fire now
   u64 now() const { return cpu.instr_count() + idle_skip_; }
 
   // Stub device lookup by name (nullptr if absent).

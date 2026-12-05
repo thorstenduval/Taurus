@@ -221,3 +221,12 @@ LCDDUMP lines now print task id and PC of the frame completion.
   by the UI object (answers COMMON "not supported"). MTC (task 0x2a) sends requests 0x7A/0x7C (res 0x15) to the modem and waits;
   the reply ids are unknown. Next: find what makes CORE_LO (0x2c, talks to task 0x35 resource 0x38, msg 0x0E/0x0F) emit the 0x10
   flag, or inject 0x1721/0x10 after the other three flags (a plain early injection had no visible effect).
+
+## Session 6: ComMgr / device 0x7C, UI task start
+
+- MTC start-up is a phase protocol: MTC_CTRL (task 0x36) sends phases 0x80/0x82/0x84 per group and expects acks 0x81/0x83/0x85 (dispatcher 0xF03AD7B2, ack sender 0xF03ABDF8, end-of-pass check 0xF03AD5EE).
+- Root cause of the stall after group 1: obj 0x3b ("ComMgr", task 0x2a) pings device 0x7C (COMMON 0xE6/0x0D) through the ISI router 0xF05E224C. The router returned status 8 (unroutable), so the object never acked. Fix (now default, `TAURUS_NOROUTE7C` disables): set router byte 0xD9C3E9CA+0x1F = 1 so 0x7C is routable; messages to it vanish.
+- Run-loop timing bug: `skip_cycles()` (idle-loop acceleration HLE) advanced time without ending the CPU slice, so due device events/IRQs fired late and a task's 0x82 message went unprocessed. `skip_cycles` now calls `cpu.request_stop()`. Boot goes from 50 to ~680 OS messages; UI task 0x18 starts and runs stably.
+- New debug vars: TAURUS_BUDGET (slice size), TAURUS_OSBT, TAURUS_NOFAKE, TAURUS_FORCEPHASE (not a fix, causes ComMgr panic), TAURUS_MODEMLOG (log everything sent to 0x7C), TAURUS_DMADUMP=prefix (raw LCD DMA sources, with TAURUS_DMALOG), extended TAURUS_ISADUMP / TAURUS_REGAT.
+- Result: task 0x18 pushes LCD frames but they are black (frame 3/5 all zero, frame 4 has a 236x~130 band of value 0x000001 near the bottom). The 0xF319B3E2 call repeats with r0=0 and does not start a screen. Next blocker: find what the S40 UI needs to leave the black state (likely MTC mode / startup-reason or SIM/security state messages to UI 0x18; messages to 0x7C seen in TAURUS_MODEMLOG may hint at expected modem answers).
+- --press keys (power, ok, call) produced no visible change yet.

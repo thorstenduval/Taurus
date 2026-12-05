@@ -137,3 +137,6 @@ Boot reaches the Nokia logo, MTC state 1 (NORMAL; self-test patch), and then the
 timer-0 handshake answered). Screen stays on the logo (final frame /private/tmp/claude-501/s/276442719334/scratchpad/g_4.ppm).
 Blocker: the S40 UI task waits for a CORE_LO flag message (res 0x17 id 0x21, flag 0x10) and MTC waits for modem replies to 0x7A/0x7C.
 Details in docs/kernel.md "Session 5". ISI injector and debug env vars documented there.
+
+## Session 6
+Boot now runs MTC NORMAL past all groups (ComMgr/0x7C routable fix + skip_cycles slice-end fix), UI task 0x18 starts, ~680 OS messages, stable 400M insns. LCD frames after the logo are still black ([screenshot, not in repo]). Next blocker: why UI 0x18 draws nothing; see docs/kernel.md Session 6.

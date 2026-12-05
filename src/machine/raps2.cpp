@@ -135,6 +135,19 @@ void Raps2::dma_start(int ch) {
   if (std::getenv("TAURUS_DMALOG"))
     std::printf("DMA%d start src=%08x dst=%08x unit=%u count=%u (%s) pc=%08x\n", ch, src, dst, unit, count,
                 fixed_dst ? "peripheral" : "memory", cpu.pc());
+  if (std::getenv("TAURUS_DMALOG") && unit == 4) {  // how much of the source is not black
+    u32 nz = 0, first = 0;
+    for (u32 i = 0; i < count; ++i) { u32 v = bus.read32(src + i * 4); if (v & 0xFFFFFF) { if (!nz) first = v; ++nz; } }
+    std::printf("DMA%d source: %u non-zero pixels, first %08x\n", ch, nz, first);
+    if (const char* dp = std::getenv("TAURUS_DMADUMP")) {  // raw source words of every frame push
+      static int nd = 0;
+      std::string fn = std::string(dp) + "_" + std::to_string(++nd) + ".bin";
+      if (FILE* f = std::fopen(fn.c_str(), "wb")) {
+        for (u32 i = 0; i < count; ++i) { u32 v = bus.read32(src + i * 4); std::fwrite(&v, 4, 1, f); }
+        std::fclose(f);
+      }
+    }
+  }
   for (u32 i = 0; i < count; ++i) {
     u32 v = unit == 4 ? bus.read32(src) : unit == 2 ? bus.read16(src) : bus.read8(src);
     u32 da = fixed_dst ? dst : dst + i * unit;
@@ -317,7 +330,8 @@ Raps2::Stop Raps2::run(u64 max_insns) {
     if (max_insns && executed >= max_insns) return Stop::MaxInsns;
     if (cycle_limit_ && now() >= cycle_limit_) return Stop::MaxInsns;
     sched.advance_to(now());
-    u64 budget = max_insns ? std::min<u64>(max_insns - executed, 4096) : 4096;
+    static const u64 slice = std::getenv("TAURUS_BUDGET") ? std::strtoull(std::getenv("TAURUS_BUDGET"), nullptr, 0) : 4096;
+    u64 budget = max_insns ? std::min<u64>(max_insns - executed, slice) : slice;
     u64 next = sched.next_time();
     if (cycle_limit_) budget = std::min<u64>(budget, cycle_limit_ - now());
     if (next != ~0ull) budget = std::min<u64>(budget, std::max<u64>(1, next > now() ? next - now() : 1));

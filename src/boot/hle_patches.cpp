@@ -112,7 +112,7 @@ void install_hle_patches(Raps2& m) {
   m.cpu.add_exec_hook(0xF05DAFCC, [&m, fake_modem](Arm926& c) {
     u8 st = 0;
     m.read_guest(0xD9C31DC8u + 0x12, &st, 1);
-    if (st != 2) {  // not waiting for devices: ignore the timeout
+    if (st != 2 || std::getenv("TAURUS_NOFAKE")) {  // not waiting for devices: ignore the timeout
       c.set_pc(c.reg(14));
       return true;
     }
@@ -135,6 +135,19 @@ void install_hle_patches(Raps2& m) {
   m.cpu.add_exec_hook(0xF05E224C, [&m](Arm926& c) {
     u8 b[12] = {};
     m.read_guest(c.reg(0), b, sizeof b);
+    // The ISI router (status 8 = device unreachable) refuses messages for device 0x7C until the modem announces itself;
+    // ComMgr (class 0xF07BFE30, phase 0xC012) pings 0x7C and, on failure, defers its start-up phase ack for ever
+    // (MTC then never leaves group 1). Pretend the device is routable (messages to it vanish).
+    if (!std::getenv("TAURUS_NOROUTE7C")) m.write_guest8(0xD9C3E9CAu + 0x1F, 1);
+    if (std::getenv("TAURUS_MODEMLOG") && b[1] == 0x7C) {  // debug: everything sent to the (absent) modem
+      u8 mm[32] = {};
+      m.read_guest(c.reg(0), mm, sizeof mm);
+      char t[160];
+      int n = std::snprintf(t, sizeof t, "t=%llu to7C:", static_cast<unsigned long long>(m.now()));
+      u32 len = mm[4] | (mm[5] << 8);
+      for (u32 i = 0; i < 6 + len && i < 32; ++i) n += std::snprintf(t + n, sizeof t - n, " %02x", mm[i]);
+      m.fw_log("M7C", t);
+    }
     if (b[1] != 0x7C || b[0] != 0 || b[3] == 0xE6 || b[9] == 0xF0) return false;
     if (!std::getenv("TAURUS_MODEMHLE")) return false;  // experimental, off: the generic answer is not understood
     std::vector<u8> r = {0x00, b[2], 0x7C, b[3], 0, 0, b[7], b[6], b[8], static_cast<u8>(b[9] + 1), 0x00, 0x00};
@@ -179,6 +192,13 @@ void install_hle_patches(Raps2& m) {
     c.set_pc(c.reg(14));
     return true;
   });
+  // EXPERIMENT (TAURUS_FORCEPHASE=1): ISA phase handler 0xF03AD5EE compares handled (r6) with completed (r7) objects;
+  // when an object defers its completion (state 2) the phase ack is never sent. Force completion.
+  if (std::getenv("TAURUS_FORCEPHASE"))
+    m.cpu.add_exec_hook(0xF03AD5EE, [](Arm926& c) {
+      if (c.reg(6) != c.reg(7)) { std::printf("FORCEPHASE: %u of %u objects done\n", c.reg(7), c.reg(6)); c.set_reg(7, c.reg(6)); }
+      return false;
+    });
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

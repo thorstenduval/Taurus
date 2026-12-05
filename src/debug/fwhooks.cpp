@@ -102,6 +102,12 @@ void install_fw_hooks(Raps2& m) {
         int n = std::snprintf(s, sizeof s, "t=%llu i=%llu to=%02x from=%02x lr=%08x msg=", static_cast<unsigned long long>(m.now()), static_cast<unsigned long long>(c.instr_count()),
                               c.reg(0), task, c.reg(14));
         for (int i = 0; i < 16; ++i) n += std::snprintf(s + n, sizeof s - n, " %02x", b[i]);
+        if (std::getenv("TAURUS_OSBT"))  // plausible return addresses on the stack (thumb, odd, code ranges)
+          for (u32 o = 0; o < 0x100 && n < 190; o += 4) {
+            u32 w = m.read_guest32(c.reg(13) + o);
+            if ((w & 1) && ((w >= 0xF0100000u && w < 0xF0900000u) || (w >= 0xF3000000u && w < 0xF3F00000u)))
+              n += std::snprintf(s + n, sizeof s - n, " [+%x]%08x", o, w);
+          }
         m.fw_log("OS", s);
         return false;
       });
@@ -138,9 +144,9 @@ void install_fw_hooks(Raps2& m) {
       m.cpu.add_exec_hook(pc, [&m](Arm926& c) {
         u8 task = 0xFF;
         m.read_guest(0xD9C332A6, &task, 1);
-        std::printf("REGAT i=%llu task=%02x pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp0=%08x sp1=%08x lr=%08x\n",
+        std::printf("REGAT i=%llu task=%02x pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp0=%08x sp1=%08x lr=%08x r4=%08x r5=%08x r6=%08x r7=%08x\n",
                     static_cast<unsigned long long>(c.instr_count()), task, c.pc(), c.reg(0), c.reg(1), c.reg(2), c.reg(3),
-                    m.read_guest32(c.reg(13)), m.read_guest32(c.reg(13) + 4), c.reg(14));
+                    m.read_guest32(c.reg(13)), m.read_guest32(c.reg(13) + 4), c.reg(14), c.reg(4), c.reg(5), c.reg(6), c.reg(7));
         return false;
       });
     }
