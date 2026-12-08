@@ -1,4 +1,5 @@
 // taurus: headless front end.
+#include <cctype>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -169,6 +170,12 @@ int main(int argc, char** argv) {
         {"6", taurus::Key::Num6}, {"7", taurus::Key::Num7}, {"8", taurus::Key::Num8}, {"9", taurus::Key::Num9}};
     for (auto& e : tab)
       if (n == e.name) { *k = e.key; return true; }
+    if (n.size() >= 2 && n[0] == 'r' && std::isdigit(static_cast<unsigned char>(n[1]))) {  // raw matrix position rN
+      int v = std::atoi(n.c_str() + 1);
+      if (v < 0 || v >= 28) return false;
+      *k = static_cast<taurus::Key>(static_cast<int>(taurus::Key::Raw0) + v);
+      return true;
+    }
     return false;
   };
   struct Ev { double t; taurus::Key key; bool down; };

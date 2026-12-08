@@ -1,3 +1,6 @@
+#include <map>
+#include <algorithm>
+#include <vector>
 #include "machine/raps2.h"
 
 #include <algorithm>
@@ -25,9 +28,9 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
   build_memory_map();
   // Input: a key change raises the GPIO interrupt (0xCD); the power key also raises PEARL interrupt bit 0, which the
   // PEARL model forwards to the secondary interrupt mux (IRQ 0xD5) unless masked.
-  keypad.on_change = [this](Key k, bool) {
-    intc.raise(0xCD);
-    if (k == Key::Power) pearl.raise_int(0);
+  keypad.on_change = [this](Key k, bool d) {
+    key_trace_until_ = now() + 300000000ull;
+    keypad_changed(k, d);
   };
   pearl.on_irq = [this](bool line) {
     if (line) intc.raise(0xD5);
@@ -54,24 +57,52 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
 }
 
 // Keypad matrix: 4 columns (output pins 0x28,0x29,0x2B,0x2C = GPIO bits 8,9,11,12) x 7 rows (input pins 0x20-0x25,0x27 = bits
-// 0-5,7); a key pulls its row bit low while its column is driven low. The scan code (kernel 0xF01F0C04) numbers keys row*4+col.
-// ASSIGNMENT OF KEYS TO (row,col) IS A GUESS until the key code table is decoded.
-static const struct { Key k; int row, col; } kKeyMatrix[] = {
-  {Key::SoftLeft, 0, 0}, {Key::SoftRight, 0, 1}, {Key::Up, 0, 2}, {Key::Down, 0, 3},
-  {Key::Left, 1, 0}, {Key::Right, 1, 1}, {Key::Ok, 1, 2}, {Key::Call, 1, 3},
-  {Key::End, 2, 0}, {Key::Clear, 2, 1}, {Key::Num1, 2, 2}, {Key::Num2, 2, 3},
-  {Key::Num3, 3, 0}, {Key::Num4, 3, 1}, {Key::Num5, 3, 2}, {Key::Num6, 3, 3},
-  {Key::Num7, 4, 0}, {Key::Num8, 4, 1}, {Key::Num9, 4, 2}, {Key::Star, 4, 3},
-  {Key::Num0, 5, 0}, {Key::Hash, 5, 1},
+// 0-5,7); a key pulls its row bit low while its column is driven low. The scan code (kernel 0xF01F0C04) numbers keys row*4+col
+// and the keyboard server translates them with the table at 0xF07C0FD6 (20-byte entries): row 0 = E003 E00D E00E E061,
+// row 1 = E005 E007 E008 E05F, rows 2-5 = '1','2','3',E000 / '4','5','6',E00A / '7','8','9',E00B / '*','0','#',E05C,
+// row 6 = E004 E00C E000 E060 (E00D/E00E/E007/E008 auto-repeat fast = the four arrows). Which host key sits where is
+// decided empirically (docs/kernel.md "Keypad"); Raw0+n presses matrix position n directly.
+static const struct { Key k; int pos; } kKeyMatrix[] = {
+  {Key::SoftLeft, 0}, {Key::Up, 1}, {Key::Down, 2}, {Key::Call, 3},
+  {Key::Ok, 4}, {Key::Left, 5}, {Key::Right, 6}, {Key::End, 7},
+  {Key::Num1, 8}, {Key::Num2, 9}, {Key::Num3, 10},
+  {Key::Num4, 12}, {Key::Num5, 13}, {Key::Num6, 14},
+  {Key::Num7, 16}, {Key::Num8, 17}, {Key::Num9, 18},
+  {Key::Star, 20}, {Key::Num0, 21}, {Key::Hash, 22},
+  {Key::SoftRight, 24}, {Key::Clear, 25},
 };
+static const int kColBit[4] = {8, 9, 11, 12};
+static const int kRowBit[7] = {0, 1, 2, 3, 4, 5, 7};
+
+bool Raps2::matrix_key_down(int pos) const {
+  for (const auto& e : kKeyMatrix)
+    if (e.pos == pos && keypad.down(e.k)) return true;
+  return keypad.down(static_cast<Key>(static_cast<int>(Key::Raw0) + pos));
+}
 
 u32 Raps2::keypad_matrix_read() const {
-  static const int kColBit[4] = {8, 9, 11, 12};
-  static const int kRowBit[7] = {0, 1, 2, 3, 4, 5, 7};
   u32 v = 0xFFFFFFFFu;
-  for (const auto& e : kKeyMatrix)
-    if (keypad.down(e.k) && !((gpio_out_ >> kColBit[e.col]) & 1)) v &= ~(1u << kRowBit[e.row]);
+  u32 driven = gpio_dir_ & ~gpio_out_;  // output pins at level 0
+  for (int pos = 0; pos < 28; ++pos)
+    if (matrix_key_down(pos) && ((driven >> kColBit[pos & 3]) & 1)) v &= ~(1u << kRowBit[pos >> 2]);
   return v;
+}
+
+// GPIO pin interrupts (pins 0x20..0x3F = group 1 at 0x20038234/+0x240..): a falling row line with a driven column latches
+// the pin's pending bit; IRQ 0xC4 serves pins 0x20..0x2D. Kernel handler 0xF05EB6BC reads 0x20038230+4g (pending & enabled)
+// and 0x200382F0 (lowest pending pin, -1 = none), acks through 0x20038280+4g (write mask), enable set 0x240+4g, clear 0x250+4g.
+void Raps2::gpio_irq_update() {
+  if (gpio_pending_[1] & gpio_en_[1] & 0x3FFFu) intc.raise(0xC4);
+}
+
+void Raps2::keypad_changed(Key k, bool down) {
+  if (k == Key::Power) { if (down) pearl.raise_int(0); return; }
+  if (!down) return;
+  // A press while the columns are driven low pulls the row low: pending edge. (A press during a scan is seen by the scan itself.)
+  u32 driven = gpio_dir_ & ~gpio_out_;
+  for (int pos = 0; pos < 28; ++pos)
+    if (matrix_key_down(pos) && ((driven >> kColBit[pos & 3]) & 1)) gpio_pending_[1] |= 1u << kRowBit[pos >> 2];
+  gpio_irq_update();
 }
 
 UnknownDevice* Raps2::add_stub(const char* name, u32 base, u32 size) {
@@ -223,12 +254,21 @@ void Raps2::build_memory_map() {
   // Raises IRQ 0xDD periodically (the source the kernel enables right after programming the timer).
   // 0x20038B20: semaphore taken by the deep-sleep routine copied to SRAM (kernel 0xF010B5D4 -> 0x080038BC: waits for >= 1).
   p3->preset(0x20038B20, 1);
+  if (std::getenv("TAURUS_KEYTRACE"))
+    p3->trace_if = [this](u32 a) {
+      return now() < key_trace_until_ && ((a >= 0x20031C00 && a < 0x20031D00) || (a >= 0x20038100 && a < 0x20038300));
+    };
   p3->on_write = [this, p3](u32 addr, u32 val) {
     dsp_semaphore_written(p3, addr, val);
     // GPIO output latches used by the keypad matrix scan (kernel 0xF0370EF8: level 1 -> write the pin bit to +0xC4, level 0
     // -> write it to +0xC8 of the 0x20031C00 block). The four column pins are bits 8, 9, 11, 12.
     if (addr == 0x20031CC4) gpio_out_ |= val;
     if (addr == 0x20031CC8) gpio_out_ &= ~val;
+    if (addr == 0x20031CF8) gpio_dir_ |= val;    // direction set (pin function "output")
+    if (addr == 0x20031CF4) gpio_dir_ &= ~val;   // direction clear (input)
+    if (addr >= 0x20038240 && addr < 0x20038250) { gpio_en_[(addr >> 2) & 3] |= val; gpio_irq_update(); }
+    if (addr >= 0x20038250 && addr < 0x20038260) gpio_en_[(addr >> 2) & 3] &= ~val;
+    if (addr >= 0x20038280 && addr < 0x20038290) { gpio_pending_[(addr >> 2) & 3] &= ~val; gpio_irq_update(); }
     // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),
     // +0x24 command (bit 0 = go). Every transfer is acknowledged and completes after a short delay (status bit 0 = done,
     // handler 0xF0601B30 calls the client callback with "ok"); read data is not modelled (buffers stay as they are).
@@ -246,6 +286,13 @@ void Raps2::build_memory_map() {
   // 0x20038224: GPIO input levels. Keypad rows are bits 0-5 and 7 (pins 0x20..0x27, active low when a key of a driven
   // column is down); everything else reads high.
   p3->override_read_fn(0x20038224, [this](u32) { return keypad_matrix_read(); });
+  for (int g = 0; g < 4; ++g)
+    p3->override_read_fn(0x20038230 + 4 * g, [this, g](u32) { return gpio_pending_[g] & gpio_en_[g]; });
+  p3->override_read_fn(0x200382F0, [this](u32) {
+    for (int g = 0; g < 3; ++g)
+      if (u32 m = gpio_pending_[g] & gpio_en_[g]) return static_cast<u32>(g * 32 + __builtin_ctz(m));
+    return 0xFFFFFFFFu;
+  });
   p3->override_read_fn(0x200392A4, [this](u32) { return static_cast<u32>(timer_value(0)); });
   // Timer 0 sync handshake (kernel 0xF05DF6A4: writes 1 to +0x18, waits for +0x20 == 5, writes 0 when done).
   p3->override_read_fn(0x200392A0, [p3](u32) { return p3->stored(0x20039298) == 1 ? 5u : 0u; });
@@ -412,6 +459,17 @@ Raps2::Stop Raps2::run(u64 max_insns) {
           }
           break;
         }
+    }
+    static const bool prof = std::getenv("TAURUS_PROF") != nullptr;
+    if (prof) {  // debug: PC histogram (64-byte buckets) sampled at slice ends, printed at exit
+      struct Prof { std::map<u32, u64> h; ~Prof() {
+        std::vector<std::pair<u64, u32>> v;
+        for (auto& e : h) v.push_back({e.second, e.first});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t i = 0; i < v.size() && i < 40; ++i) std::printf("PROF %08x %llu\n", v[i].second << 6, static_cast<unsigned long long>(v[i].first));
+      } };
+      static Prof pr;
+      ++pr.h[cpu.pc() >> 6];
     }
     if (sample_lo_ && cpu.instr_count() >= sample_lo_ && cpu.instr_count() <= sample_hi_)
       std::printf("SAMPLE %08x\n", cpu.pc());

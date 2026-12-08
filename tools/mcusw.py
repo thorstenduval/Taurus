@@ -3,6 +3,7 @@
 
     tools/mcusw.py info FILE            header records and a block summary
     tools/mcusw.py blocks FILE          one line per block
+    tools/mcusw.py merge PPMFILE FLASH.BIN   overlay a language pack (PPM) onto flash.bin
     tools/mcusw.py extract FILE OUTDIR [VARIANT]  flash.bin + one file per partition (VARIANT 0 or 1)
 
 Layout (worked out from rm540__11.00.mcusw, see docs/firmware.md):
@@ -136,6 +137,16 @@ def main():
     elif cmd == "blocks":
         for b in blocks:
             print(b)
+    elif cmd == "merge":
+        # merge FILE FLASH.BIN: overlay the data blocks of a language pack (PPM) onto an extracted flash.bin
+        fl = bytearray(open(sys.argv[3], "rb").read())
+        end = max(b.addr + b.length for b in blocks)
+        if end > len(fl):
+            fl += b"\xff" * (end - len(fl))
+        for b in blocks:
+            fl[b.addr:b.addr + b.length] = d[b.data_off:b.data_off + b.length]
+        open(sys.argv[3], "wb").write(fl)
+        print(f"merged {len(blocks)} blocks ({min(b.addr for b in blocks):#x}..{end:#x}) into {sys.argv[3]}")
     elif cmd == "extract":
         extract(d, blocks, sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 0)
     else:

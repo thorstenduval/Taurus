@@ -15,22 +15,23 @@ namespace taurus {
 enum class Key : u8 {
   Power, SoftLeft, SoftRight, Call, End, Up, Down, Left, Right, Ok,
   Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Star, Hash, Clear,
-  Count
+  Raw0,  // Raw0 + n = matrix position n (row*4+col), 28 of them: for decoding experiments (--press rN)
+  Count = Raw0 + 28
 };
 
 class Keypad {
  public:
   // Returns true when the state changed.
   bool set(Key k, bool down) {
-    u32 bit = 1u << static_cast<unsigned>(k);
-    u32 n = down ? (state_ | bit) : (state_ & ~bit);
+    u64 bit = 1ull << static_cast<unsigned>(k);
+    u64 n = down ? (state_ | bit) : (state_ & ~bit);
     if (n == state_) return false;
     state_ = n;
     if (on_change) on_change(k, down);
     return true;
   }
   bool down(Key k) const { return (state_ >> static_cast<unsigned>(k)) & 1; }
-  u32 state() const { return state_; }
+  u64 state() const { return state_; }
   void release_all() {
     for (unsigned i = 0; i < static_cast<unsigned>(Key::Count); ++i) set(static_cast<Key>(i), false);
   }
@@ -38,7 +39,7 @@ class Keypad {
   std::function<void(Key, bool)> on_change;
 
  private:
-  u32 state_ = 0;
+  u64 state_ = 0;
 };
 
 }  // namespace taurus

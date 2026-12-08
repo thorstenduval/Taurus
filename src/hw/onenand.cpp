@@ -180,8 +180,14 @@ void OneNand::execute(u16 cmd) {
   u32 nsec = bsc ? bsc : 4;
   size_t pidx = static_cast<size_t>(blk) * kPagesPerBlock + page;
   TLOG(Cat::onenand, Level::Debug, "cmd 0x%04x blk=%u page=%u bsa=%u bsc=%u fsa=%u", cmd, blk, page, bsa, bsc, fsa);
-  static const bool nandlog = std::getenv("TAURUS_NANDLOG") != nullptr;
-  if (nandlog && (cmd == 0 || cmd == 0xE || cmd == 0xC) && blk >= 300 && blk < 400)
+  // TAURUS_NANDLOG=lo-hi logs page loads of blocks lo..hi-1 (default 300-400)
+  static u32 nl_lo = 300, nl_hi = 400;
+  static const bool nandlog = [] {
+    const char* e = std::getenv("TAURUS_NANDLOG");
+    if (e) std::sscanf(e, "%u-%u", &nl_lo, &nl_hi);
+    return e != nullptr;
+  }();
+  if (nandlog && (cmd == 0 || cmd == 0xE || cmd == 0xC) && blk >= nl_lo && blk < nl_hi)
     std::printf("NANDRD blk=%u page=%u cmd=%x pc=%08x\n", blk, page, cmd, pc());
   switch (cmd) {
     case 0x000C:    // (cache read end, same treatment)

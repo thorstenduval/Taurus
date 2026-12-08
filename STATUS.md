@@ -154,3 +154,9 @@ See docs/kernel.md Session 8.
 No-SIM HLE now default (SIMSON gate, security-server state byte, secure-transform identity). UI start-up completes; frames show a real
 Series 40 first-start screen (date/time list), [screenshot, not in repo] Plain windowed run stable (50 s tested). Next: missing background/title/
 softkeys (resource/theme loading?), key input verification on the date/time screen. See docs/kernel.md "Session 9".
+
+## Session 10: language pack (PPM) merged, text/theme render
+Cause of missing text/background/softkeys: `flash.bin` lacked the language pack `rm540__11.00.ppm_b` (flash 0x01EE0000..0x02495400, blocks 247-292).
+Fix: `python3 tools/mcusw.py merge firmware/archive-euro3/x/rm540__11.00.ppm_b firmware/rm540_11.00/v0/flash.bin` (backup: flash_nolang.bin;
+flash.bin is git-ignored, so rerun the merge on a fresh checkout). Result: S40 date/time screen renders fully (status bar, title, softkeys).
+TAURUS_NANDLOG now takes a block range (e.g. 240-300).

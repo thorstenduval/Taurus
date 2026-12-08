@@ -143,6 +143,11 @@ void install_fw_hooks(Raps2& m) {
       u32 pc = static_cast<u32>(std::strtoul(all.substr(pos, end - pos).c_str(), nullptr, 16));
       pos = end + 1;
       m.cpu.add_exec_hook(pc, [&m](Arm926& c) {
+        static const u64 from = std::getenv("TAURUS_REGAT_FROM") ? std::strtoull(std::getenv("TAURUS_REGAT_FROM"), nullptr, 0) : 0;
+        static const u64 maxn = std::getenv("TAURUS_REGAT_MAX") ? std::strtoull(std::getenv("TAURUS_REGAT_MAX"), nullptr, 0) : ~0ull;
+        static u64 n = 0;
+        if (c.instr_count() < from || n >= maxn) return false;
+        ++n;
         u8 task = 0xFF;
         m.read_guest(0xD9C332A6, &task, 1);
         std::printf("REGAT i=%llu task=%02x pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp0=%08x sp1=%08x lr=%08x r4=%08x r5=%08x r6=%08x r7=%08x\n",

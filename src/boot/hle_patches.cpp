@@ -105,6 +105,11 @@ static std::vector<u8>* load_cdrive() {
   tried = true;
   std::vector<std::string> cands;
   if (const char* e = std::getenv("TAURUS_CDRIVE")) cands.push_back(e);
+  // The "lite" image (tools/cdrive_lite.py) lacks the preinstalled Java suites, whose first-boot installation starves the UI.
+  if (!std::getenv("TAURUS_FULLC")) {
+    cands.push_back("firmware/rm540_11.00/c_drive_lite.img");
+    cands.push_back("../firmware/rm540_11.00/c_drive_lite.img");
+  }
   cands.push_back("firmware/rm540_11.00/c_drive.img");
   cands.push_back("../firmware/rm540_11.00/c_drive.img");
   for (const std::string& c : cands)

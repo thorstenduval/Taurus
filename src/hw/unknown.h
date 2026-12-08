@@ -34,6 +34,7 @@ class UnknownDevice : public MmioDevice {
 
   // Optional side-effect hook, called after a write has been stored (addr, 32-bit value as stored).
   std::function<void(u32, u32)> on_write;
+  std::function<bool(u32)> trace_if;  // when set and true for an address, that access is always logged
   void set_pc_provider(std::function<u32()> f) { pc_ = std::move(f); }
   void set_verbose(bool v) { verbose_ = v; }  // log every access, not only the first
   u64 reads() const { return nreads_; }

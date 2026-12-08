@@ -18,7 +18,7 @@ u32 UnknownDevice::read(u32 addr, int size) {
   if (size == 1) v = (v >> ((addr & 3) * 8)) & 0xFF;
   else if (size == 2) v = (v >> ((addr & 2) * 8)) & 0xFFFF;
   u64 key = (static_cast<u64>(addr) << 4) | (1u << 3) | static_cast<u64>(size);
-  if (verbose_ || seen_.insert(key).second)
+  if (verbose_ || (trace_if && trace_if(addr)) || seen_.insert(key).second)
     TLOG(log::Cat::hw, log::Level::Info, "%s: read%d  0x%08x -> 0x%x (pc=0x%08x)", name_.c_str(), size * 8, addr, v,
          pc_ ? pc_() : 0);
   return v;
@@ -38,7 +38,7 @@ void UnknownDevice::write(u32 addr, u32 val, int size) {
   }
   if (on_write) on_write(word, r);
   u64 key = (static_cast<u64>(addr) << 4) | static_cast<u64>(size);
-  if (verbose_ || seen_.insert(key).second)
+  if (verbose_ || (trace_if && trace_if(addr)) || seen_.insert(key).second)
     TLOG(log::Cat::hw, log::Level::Info, "%s: write%d 0x%08x = 0x%x (pc=0x%08x)", name_.c_str(), size * 8, addr, val,
          pc_ ? pc_() : 0);
 }
