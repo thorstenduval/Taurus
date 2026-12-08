@@ -37,7 +37,7 @@ void usage() {
                "  --break: stop when ADDR is reached; --dump: hex dump guest memory when the run stops\n"
                "  --run-seconds N: window mode: quit after N seconds of wall-clock time\n"
                "  --no-throttle: window mode: run as fast as possible instead of real time (299.52 MHz guest clock)\n"
-               "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash,clear)\n"
+               "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash; rN = raw matrix position N)\n"
                "      at guest time SEC for HOLD seconds (default 0.3); may be repeated; works with and without a window\n"
                "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
                "  --headless: never open a window (default: a window opens when no --max-insns / --lcd-ppm is given)\n"

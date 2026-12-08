@@ -1,3 +1,8 @@
+# Progress log
+
+Chronological development notes (one section per work session). Addresses are guest virtual addresses of the
+firmware under emulation. For the stable description of the system see the other files in this directory.
+
 # Taurus status
 
 Research stage plus the M1 CPU core (`src/`). Findings: `docs/device-probe.md` (the real phone), `docs/firmware.md`

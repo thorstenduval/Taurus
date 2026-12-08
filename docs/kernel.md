@@ -193,7 +193,7 @@ matrix scan itself (Keyboard server "input_devices", 0xF01F1F84 region; self tes
 decoded: decode it when the UI is alive and the key IRQ shows up as enabled.
 
 **Host side.** `--run-seconds N`, `--no-throttle`, `--press NAME@SEC[+HOLD]` (scripted key presses by guest time, also headless),
-SDL keys: arrows, Enter/Space = OK, F1/Q = left soft, F2/W = right soft, F3/E = call, F4/R/Esc = end, Backspace = clear,
+SDL keys: arrows, Enter/Space = OK, F1/Q = left soft, F2/W = right soft, F3/E = call, F4/R/Esc = end (the phone has no Clear key),
 digits (also keypad), `-`/KP* = *, `=`/KP/ = #, F12/Home/P = power. The window loop paces the guest to real time
 (`Raps2::set_cycle_limit`: the idle CPU fast-forwards only up to the horizon, the front end sleeps 2 ms when ahead), max 50 ms
 catch-up per iteration. Idle host CPU is low (the boot itself runs ~4-5 M insn/s). New debug env vars: TAURUS_ABORTLOG (prefetch/data

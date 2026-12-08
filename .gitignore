@@ -4,5 +4,8 @@ __pycache__/
 firmware/
 scratch/
 docs/*.pdf
+docs/screens/
+*.ppm
+*.bundle
 build/
 build-*/

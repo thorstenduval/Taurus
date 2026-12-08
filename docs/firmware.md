@@ -2,7 +2,8 @@
 
 ## Source
 
-The firmware is not distributed with this repository and has to be obtained separately (it is Nokia's copyright). Development used the RM-540 v**11.00** (Euro) product package, kept in `firmware/` (git-ignored). The probed phone ran 03.60.
+The firmware is **not** distributed with this repository and has to be obtained separately by the user (it is Nokia's copyright).
+Development used the RM-540 v**11.00** (Euro) product package, kept in `firmware/` (git-ignored). The probed phone ran 03.60.
 
 | File | Size | What |
 |---|---|---|

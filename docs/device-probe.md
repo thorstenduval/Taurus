@@ -4,7 +4,7 @@ User's phone, 2026-12-03. All queries read-only. Tools in `tools/`.
 
 ## Identity
 
-- RM-540, X3-00, product code <product code>, a retail unit.
+- RM-540, X3-00 (a retail unit probed over USB).
 - Firmware `V 03.60`, `21-10-09` (MCU SW, info version block sb 0x48 / 0x58).
 - HW version `2000` (sb 0x49).
 - Schematics: version 1.0, 16.10.2009, board version `2wqa_51a`.

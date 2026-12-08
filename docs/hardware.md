@@ -141,7 +141,7 @@ reads; we name and model blocks as the boot log demands.
 
 ## 9. Things the real phone told us (for comparison)
 
-Probed phone: firmware V 03.60 (21-10-09), product code <product code>, HW version 2000, platform build
+Probed phone: firmware V 03.60 (21-10-09), HW version 2000, platform build
 ICPR91_09w39_RC, display "SEIKO". 64 PhoNet resources: 60 on device 0x00 (MCU), 2 on 0x7C, 2 on 0x80.
 See `device-probe.md`.
 
