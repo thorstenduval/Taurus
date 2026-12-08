@@ -176,3 +176,14 @@ TAURUS_NANDLOG now takes a block range (e.g. 240-300).
   (A/B interleaved; the host is shared/loaded so only interleaved comparisons mean anything). Real firmware only ~12-25% faster: the rest is cache/memory
   behaviour of the large guest working set. Next structural step would be a predecoded instruction cache. Cycle count of the 1 G-insn run is unchanged
   (5993980537), i.e. behaviour is identical.
+
+## Session 10c: clock + sound investigation
+- Clock: Pearl is Retu-like (reg 1 status W1C, reg 2 mask, regs 3/4 RTC day/time read once at boot = 0, reg 5 alarm). Firmware unmasks status bit 3 (RTC
+  minute) and 5 (alarm) with reg 2 = 0xFDD7. Added: minute interrupt every guest minute (raps2.cpp, TAURUS_NORTC=1 disables) and reg 1 write-1-to-clear
+  (it used to return the last written value). System time = RTC at boot (0) + elapsed; OS timer args are in 5 ms ticks (daily timer 17.28 M ticks).
+  Unverified on screen: does the idle clock now advance? (headless --press did not drive the date screen reliably; test interactively.)
+- Sound: audio server = task 0x23 (AUDIO_TASK, name-table index + 4). It gets ISI-like requests from the UI (task 0x18) around guest t=17-20 s but NONE
+  when keys are pressed later (no key tones requested). Its only peripheral traffic is I2C (bus 0x20030900; codec/amp config, ~10 transactions at t=1 s);
+  there is no PCM port visible, so real audio goes MCU -> DSP (not emulated) -> codec. Debug: TAURUS_AUDMMIO=1 (audio task MMIO accesses),
+  TAURUS_I2CLOG=1, TAURUS_OSMSG=1 (grep to=23), TAURUS_TIMERSTART=1 (OS timer starts), TAURUS_PEARLLOG=1.
+- Next for sound: decode the UI -> audio-server request set (tone/ringtone/file play) and synthesize on the host, or emulate enough of the DSP audio mailbox.

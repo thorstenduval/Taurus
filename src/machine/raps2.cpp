@@ -287,6 +287,11 @@ void Raps2::build_memory_map() {
     // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),
     // +0x24 command (bit 0 = go). Every transfer is acknowledged and completes after a short delay (status bit 0 = done,
     // handler 0xF0601B30 calls the client callback with "ok"); read data is not modelled (buffers stay as they are).
+    if (std::getenv("TAURUS_I2CLOG") && addr >= 0x20030900 && addr < 0x20030940) {
+      u8 t = 0xFF;
+      read_guest(0xD9C332A6, &t, 1);
+      std::printf("I2C t=%.3f task=%02x %08x = %08x pc=%08x\n", static_cast<double>(now()) / static_cast<double>(kCpuHz), t, addr, val, cpu.pc());
+    }
     if (addr == 0x20030908) i2c_status_ &= ~val;
     if (addr == 0x20030924 && (val & 1) && val != 0x8080) {
       sched.schedule(2000, [this] {
@@ -372,6 +377,17 @@ bool Raps2::load_flash(const std::string& path, std::string* err) {
 void Raps2::power_on() {
   boot::install(*this);
   dbg::install_fw_hooks(*this);
+  // TAURUS_AUDMMIO=1: log every peripheral access made while the audio server task (0x23) is running (debug).
+  if (std::getenv("TAURUS_AUDMMIO"))
+    for (auto& st : stubs_) {
+      auto prev = st->trace_if;
+      st->trace_if = [this, prev](u32 a) {
+        u8 t = 0xFF;
+        read_guest(0xD9C332A6, &t, 1);
+        if (t == 0x23) std::printf("AUDMMIO %08x pc=%08x t=%.3f\n", a, cpu.pc(), static_cast<double>(now()) / static_cast<double>(kCpuHz));
+        return prev && prev(a);
+      };
+    }
   boot::install_hle_patches(*this);
   boot::install_isi_injector(*this);
 }
