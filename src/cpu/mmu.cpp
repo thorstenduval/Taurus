@@ -5,8 +5,12 @@
 namespace taurus {
 
 void Arm926::flush_tlb() {
-  for (auto& e : itlb_) e = TlbEntry();
-  for (auto& e : dtlb_) e = TlbEntry();
+  if (++tlb_epoch_n_ >= 0xFFF) {  // epoch space exhausted: really clear (epoch 0xFFF is never used, so tag 0xFFFFFFFF stays invalid)
+    for (auto& e : itlb_) e = TlbEntry();
+    for (auto& e : dtlb_) e = TlbEntry();
+    tlb_epoch_n_ = 0;
+  }
+  tlb_epoch_ = tlb_epoch_n_ << 20;
   fetch_vpn_ = 0xFFFFFFFFu;
 }
 
@@ -103,7 +107,7 @@ Arm926::TlbEntry* Arm926::tlb_miss(TlbEntry* tlb, u32 va, u32 mva, Access a, boo
   };
   if (!mmu_on_) {
     TlbEntry e;
-    e.tag = mva >> 12;
+    e.tag = (mva >> 12) | tlb_epoch_;
     e.pa_base = mva & ~0xFFFu;
     e.perm = 15;
     e.host_r = bus_.host_ptr(e.pa_base);
@@ -113,7 +117,7 @@ Arm926::TlbEntry* Arm926::tlb_miss(TlbEntry* tlb, u32 va, u32 mva, Access a, boo
   }
   Walk w = walk(mva);
   if (!w.ok) fault(w.fsr);
-  w.e.tag = mva >> 12;
+  w.e.tag = (mva >> 12) | tlb_epoch_;
   if (w.e.smask == 0) {
     w.e.host_r = bus_.host_ptr(w.e.pa_base);
     w.e.host_w = bus_.host_ptr_w(w.e.pa_base);

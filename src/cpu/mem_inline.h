@@ -8,7 +8,7 @@ inline Arm926::TlbEntry* Arm926::tlb_find(TlbEntry* tlb, u32 va, Access a, bool 
   u32 mva = to_mva(va);
   TlbEntry* e = &tlb[(mva >> 12) & (kTlbSize - 1)];
   u32 need = a == Access::Write ? (user ? 8u : 2u) : (user ? 4u : 1u);
-  if (e->tag == (mva >> 12) && ((mva >> 10) & e->smask) == e->sub && (e->perm & need)) return e;
+  if (e->tag == ((mva >> 12) | tlb_epoch_) && ((mva >> 10) & e->smask) == e->sub && (e->perm & need)) return e;
   return tlb_miss(tlb, va, mva, a, user);
 }
 

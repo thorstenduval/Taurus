@@ -47,6 +47,9 @@ class CbusController : public UnknownDevice {
   void write(u32 addr, u32 val, int size) override;
 
   u32 base = 0x20038800;
+  // Debug (TAURUS_PEARLLOG=1): every Pearl register write and every read whose value changed, with caller pc and guest time.
+  std::function<u32()> pc_fn;
+  std::function<double()> secs_fn;
 
  private:
   Pearl& pearl_;

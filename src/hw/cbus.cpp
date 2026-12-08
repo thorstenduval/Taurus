@@ -63,11 +63,23 @@ void CbusController::write(u32 addr, u32 val, int size) {
   if (off != 0x18 && off != 0x1C) return;
   u32 sel = (val >> 6) & 3, reg = val & 0x1F;
   u32 n = (sel == 2 ? 0x20 : 0) | reg;
+  static const bool plog = std::getenv("TAURUS_PEARLLOG") != nullptr;
+  static std::map<u32, u16> last_rd;
+  static int plog_n = 0;
   if (off == 0x18) {
     u16 v = pearl_.read(n);
+    if (plog && n != 8 && plog_n < 20000 && (!last_rd.count(n) || last_rd[n] != v)) {
+      last_rd[n] = v;
+      ++plog_n;
+      std::printf("PEARLRD t=%.3f pc=%08x reg=%u val=%04x\n", secs_fn ? secs_fn() : 0.0, pc_fn ? pc_fn() : 0, n, v);
+    }
     preset(base + 0x20, v);
     if (std::getenv("TAURUS_CBUSSTAT")) ++g_cbus_stat[(n << 16) | v];
   } else {
+    if (plog && n != 8 && plog_n < 20000) {
+      ++plog_n;
+      std::printf("PEARLWR t=%.3f pc=%08x reg=%u val=%04x\n", secs_fn ? secs_fn() : 0.0, pc_fn ? pc_fn() : 0, n, static_cast<u16>(stored(base + 0x20)));
+    }
     pearl_.write(n, static_cast<u16>(stored(base + 0x20)));
     if (std::getenv("TAURUS_CBUSSTAT")) ++g_cbus_stat[0x80000000u | (n << 16) | static_cast<u16>(stored(base + 0x20))];
   }

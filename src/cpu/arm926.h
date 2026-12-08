@@ -95,7 +95,7 @@ class Arm926 {
   struct UndefinedEx {};
 
   struct TlbEntry {
-    u32 tag = 0xFFFFFFFFu;   // mva >> 12
+    u32 tag = 0xFFFFFFFFu;   // (mva >> 12) | tlb_epoch_ (epoch in bits 31:20; an entry from an older epoch is stale)
     u32 pa_base = 0;         // physical address corresponding to the start of the 4 KB page
     u8* host_r = nullptr;    // host pointer to the start of the page (whole-page entries only)
     u8* host_w = nullptr;
@@ -220,6 +220,8 @@ class Arm926 {
   u32 bus_gen_ = 0;
 
   TlbEntry itlb_[kTlbSize], dtlb_[kTlbSize];
+  u32 tlb_epoch_ = 0;      // current TLB epoch << 20; flush_tlb() just bumps it (O(1)); a real clear every 4095 flushes
+  u32 tlb_epoch_n_ = 0;
   // Cached current fetch page
   u32 fetch_vpn_ = 0xFFFFFFFFu;
   const u8* fetch_host_ = nullptr;

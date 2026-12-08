@@ -160,3 +160,14 @@ Cause of missing text/background/softkeys: `flash.bin` lacked the language pack 
 Fix: `python3 tools/mcusw.py merge firmware/archive-euro3/x/rm540__11.00.ppm_b firmware/rm540_11.00/v0/flash.bin` (backup: flash_nolang.bin;
 flash.bin is git-ignored, so rerun the merge on a fresh checkout). Result: S40 date/time screen renders fully (status bar, title, softkeys).
 TAURUS_NANDLOG now takes a block range (e.g. 240-300).
+
+## Session 10b: input fixes, clock finding, speed
+- Keys (user-verified): soft L/R, centre = Ok (matrix pos 25), d-pad pos1 L / pos2 R / pos5 U / pos6 D, digits. Phone has no Clear key. Call/End
+  (pos 4 / 7) still unverified. Host keys are held down >= 125 ms of *guest* time (frontend) so a tap during a busy stretch is not missed.
+- Clock: Pearl is not the RTC (TAURUS_PEARLLOG shows only audio-ish regs 37/41/42 after Save, nothing time-like). UI asks the PN_TIME ISI server
+  (`TIME_QUERY_REQ`); that server's tick/RTC source is the next thing to trace. Time shown stays at the value set (09:00).
+- "Connected device uses too much power" popup: from the USB stack's VBUS_OVERCURRENT state; trigger unknown (suspect power key -> Pearl int bit 0).
+- Speed: host is a 2012 i5-3317U, ~19 M guest insns/s (was ~15). Done: CBUS spacing wait patch (0xF03108F0), kernel strlen HLE (0xF01042E8),
+  LTO, O(1) TLB flush (epoch tags). Tried, no gain: bigger TLB, PGO. Profiler: TAURUS_PROF=1 (instruction-weighted, per-200M-insn phase tables,
+  TAURUS_PROF_FROM=secs). Findings: boot + first start burn ~1 G insns in the first 20 s guest; hot spots there are the soft divide
+  (0xF0104AA4 / 0xF01087D0), text layout (0xF0403CAA, 0xF04A327E) and table searches (0xF05DCE6A); later idle phases are strlen-heavy.

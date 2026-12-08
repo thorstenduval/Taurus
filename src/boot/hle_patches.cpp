@@ -300,6 +300,30 @@ void install_hle_patches(Raps2& m) {
     c.set_pc(c.reg(14));
     return true;
   });
+  // PATCH (CBUS access spacing): the pin read-modify-write routine at 0xF0310880 waits at 0xF03108F0.. until the 4 bit coarse
+  // counter (0x20039490, one tick = 32.768 kHz = 9140 cycles) is at least 4 ticks past the last access, calling the 1 us delay
+  // (300 cycles) each pass: ~120 passes per Pearl access, each ending the CPU time slice. Jump most of the wait in one go.
+  m.cpu.add_exec_hook(0xF03108F0, [&m](Arm926&) {
+    m.skip_cycles(9140ull * 39 / 10);
+    return false;
+  });
+  // PATCH (kernel strlen): Thumb strlen at 0xF01042E8 (r0 = string, returns length). It is one of the hottest routines once the
+  // UI runs (20% of the instructions in some phases); do it natively, one page translation per 4 KB instead of ~7 guest
+  // instructions per 4 bytes. Falls back to the real code when the string is not mapped. TAURUS_NOHLE_STR=1 disables.
+  if (!std::getenv("TAURUS_NOHLE_STR"))
+    m.cpu.add_exec_hook(0xF01042E8, [&m](Arm926& c) {
+      u32 va = c.reg(0), len = 0;
+      for (;;) {
+        u32 pa = va;
+        if (c.mmu_enabled() && !c.translate(va, pa, Access::Read, false)) return false;
+        const u32 n = 0x1000 - (va & 0xFFF);
+        for (u32 i = 0; i < n; ++i)
+          if (m.bus.read8(pa + i) == 0) { c.set_reg(0, len + i); c.set_pc(c.reg(14)); return true; }
+        len += n;
+        va += n;
+        if (len > 0x10000000u) return false;
+      }
+    });
   // EXPERIMENT (TAURUS_FORCEPHASE=1): ISA phase handler 0xF03AD5EE compares handled (r6) with completed (r7) objects;
   // when an object defers its completion (state 2) the phase ack is never sent. Force completion.
   if (std::getenv("TAURUS_FORCEPHASE"))

@@ -62,14 +62,16 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
 // row 1 = E005 E007 E008 E05F, rows 2-5 = '1','2','3',E000 / '4','5','6',E00A / '7','8','9',E00B / '*','0','#',E05C,
 // row 6 = E004 E00C E000 E060 (E00D/E00E/E007/E008 auto-repeat fast = the four arrows). Which host key sits where is
 // decided empirically (docs/kernel.md "Keypad"); Raw0+n presses matrix position n directly.
+// Verified on the running UI (user test, session 10): pos0 left soft, pos24 right soft, pos25 centre/select, pos1 = LEFT, pos2 = RIGHT,
+// pos5 = UP, pos6 = DOWN, digits. Call/End (pos 4, 7) are guesses from the scan-code table order (E005, E05F). The phone has no Clear key; pos 3 (E061), 26, 27 are unassigned.
 static const struct { Key k; int pos; } kKeyMatrix[] = {
-  {Key::SoftLeft, 0}, {Key::Up, 1}, {Key::Down, 2}, {Key::Call, 3},
-  {Key::Ok, 4}, {Key::Left, 5}, {Key::Right, 6}, {Key::End, 7},
+  {Key::SoftLeft, 0}, {Key::Left, 1}, {Key::Right, 2},
+  {Key::Call, 4}, {Key::Up, 5}, {Key::Down, 6}, {Key::End, 7},
   {Key::Num1, 8}, {Key::Num2, 9}, {Key::Num3, 10},
   {Key::Num4, 12}, {Key::Num5, 13}, {Key::Num6, 14},
   {Key::Num7, 16}, {Key::Num8, 17}, {Key::Num9, 18},
   {Key::Star, 20}, {Key::Num0, 21}, {Key::Hash, 22},
-  {Key::SoftRight, 24}, {Key::Clear, 25},
+  {Key::SoftRight, 24}, {Key::Ok, 25},
 };
 static const int kColBit[4] = {8, 9, 11, 12};
 static const int kRowBit[7] = {0, 1, 2, 3, 4, 5, 7};
@@ -329,6 +331,8 @@ void Raps2::build_memory_map() {
   p4->override_read_fn(0x200402A4, [this](u32) { return static_cast<u32>(timer_value(1)); });
   add_stub("xti-20050000", 0x20050000, 0x3000);
   cbus.set_pc_provider([this] { return cpu.pc(); });
+  cbus.pc_fn = [this] { return cpu.pc(); };
+  cbus.secs_fn = [this] { return static_cast<double>(now()) / static_cast<double>(kCpuHz); };
   bus.map_mmio(0x20038800, 0x100, &cbus, "cbus");
   add_stub("io-20100000", 0x20100000, 0x100000);
   intc.set_pc_provider([this] { return cpu.pc(); });
@@ -445,6 +449,14 @@ Raps2::Stop Raps2::run(u64 max_insns) {
     }
     static const bool f3log = std::getenv("TAURUS_F3LOG") != nullptr;
     if (f3log) budget = std::min<u64>(budget, 32);
+    // TAURUS_PROF=1: instruction-weighted PC sampling (slices of 41..72 instructions, so every ~57th instruction is sampled);
+    // TAURUS_PROF_FROM=secs only counts samples after that much guest time (e.g. to skip boot).
+    static const bool prof_on = std::getenv("TAURUS_PROF") != nullptr;
+    static u64 prof_rng = 12345;
+    if (prof_on) {
+      prof_rng = prof_rng * 6364136223846793005ull + 1442695040888963407ull;
+      budget = std::min<u64>(budget, 41 + ((prof_rng >> 33) % 32));
+    }
     int n = cpu.run(static_cast<int>(budget));
     if (f3log) {  // debug: which tasks execute MCUSW1 (0xF3......) code, and when
       static u64 last_print[256] = {};
@@ -460,16 +472,24 @@ Raps2::Stop Raps2::run(u64 max_insns) {
           break;
         }
     }
-    static const bool prof = std::getenv("TAURUS_PROF") != nullptr;
-    if (prof) {  // debug: PC histogram (64-byte buckets) sampled at slice ends, printed at exit
-      struct Prof { std::map<u32, u64> h; ~Prof() {
-        std::vector<std::pair<u64, u32>> v;
-        for (auto& e : h) v.push_back({e.second, e.first});
-        std::sort(v.rbegin(), v.rend());
-        for (size_t i = 0; i < v.size() && i < 40; ++i) std::printf("PROF %08x %llu\n", v[i].second << 6, static_cast<unsigned long long>(v[i].first));
-      } };
+    static const bool prof = prof_on;
+    static const double prof_from = std::getenv("TAURUS_PROF_FROM") ? std::atof(std::getenv("TAURUS_PROF_FROM")) : 0.0;
+    if (prof && static_cast<double>(now()) / static_cast<double>(kCpuHz) >= prof_from) {  // PC histogram (32-byte buckets), printed at exit
+      struct Prof {
+        std::map<u32, u64> h; u64 next = 200000000ull; int phase = 0;
+        void dump(double guest_s, u64 insns) {
+          std::vector<std::pair<u64, u32>> v; u64 tot = 0;
+          for (auto& e : h) { v.push_back({e.second, e.first}); tot += e.second; }
+          std::sort(v.rbegin(), v.rend());
+          std::printf("PHASE %d guest=%.1fs insns=%llu samples=%llu\n", phase++, guest_s, static_cast<unsigned long long>(insns), static_cast<unsigned long long>(tot));
+          for (size_t i = 0; i < v.size() && i < 14; ++i) std::printf("PROF %08x %llu\n", v[i].second << 5, static_cast<unsigned long long>(v[i].first));
+          h.clear();
+        }
+        ~Prof() { dump(0, 0); }
+      };
       static Prof pr;
-      ++pr.h[cpu.pc() >> 6];
+      ++pr.h[cpu.pc() >> 5];
+      if (cpu.instr_count() >= pr.next) { pr.dump(static_cast<double>(now()) / static_cast<double>(kCpuHz), cpu.instr_count()); pr.next += 200000000ull; }
     }
     if (sample_lo_ && cpu.instr_count() >= sample_lo_ && cpu.instr_count() <= sample_hi_)
       std::printf("SAMPLE %08x\n", cpu.pc());

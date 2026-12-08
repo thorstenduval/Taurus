@@ -36,6 +36,18 @@ add_library(taurus_core STATIC
   src/machine/raps2.cpp)
 target_include_directories(taurus_core PUBLIC src)
 
+# Link-time optimisation: the interpreter's hot path (step -> exec_thumb/exec_arm -> handlers -> memory access) spans several
+# translation units; LTO lets the compiler inline across them (TAURUS_LTO=OFF disables).
+option(TAURUS_LTO "Enable link-time optimisation" ON)
+if(TAURUS_LTO AND NOT MSVC)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT ipo_ok OUTPUT ipo_msg)
+  if(ipo_ok)
+    set_property(TARGET taurus_core PROPERTY INTERPROCEDURAL_OPTIMIZATION ON)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+  endif()
+endif()
+
 add_executable(taurus src/frontend/main.cpp)
 target_link_libraries(taurus PRIVATE taurus_core)
 

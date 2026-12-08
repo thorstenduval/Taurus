@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -232,7 +233,6 @@ int main(int argc, char** argv) {
         case SDL_SCANCODE_F2: case SDL_SCANCODE_W: *k = taurus::Key::SoftRight; return true;
         case SDL_SCANCODE_F3: case SDL_SCANCODE_E: *k = taurus::Key::Call; return true;
         case SDL_SCANCODE_F4: case SDL_SCANCODE_R: case SDL_SCANCODE_ESCAPE: *k = taurus::Key::End; return true;
-        case SDL_SCANCODE_BACKSPACE: case SDL_SCANCODE_DELETE: *k = taurus::Key::Clear; return true;
         case SDL_SCANCODE_F12: case SDL_SCANCODE_HOME: case SDL_SCANCODE_P: *k = taurus::Key::Power; return true;
         case SDL_SCANCODE_KP_MULTIPLY: case SDL_SCANCODE_MINUS: case SDL_SCANCODE_KP_MINUS: *k = taurus::Key::Star; return true;
         case SDL_SCANCODE_KP_DIVIDE: case SDL_SCANCODE_EQUALS: case SDL_SCANCODE_KP_PLUS: *k = taurus::Key::Hash; return true;
@@ -250,14 +250,33 @@ int main(int argc, char** argv) {
     unsigned long long insns_before = m.cpu.instr_count();
     double last_present = -1, last_stats = 0;
     bool quit = false, stopped_msg = false;
+    const u64 kMinHold = taurus::Raps2::kCpuHz / 8;  // 125 ms of guest time
+    std::map<int, u64> held_since, pending_release;
     while (!quit) {
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT) quit = true;
         else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
           taurus::Key k;
-          if (map_key(ev.key.keysym.scancode, &k)) m.keypad.set(k, ev.type == SDL_KEYDOWN);
+          if (map_key(ev.key.keysym.scancode, &k)) {
+            // The guest often runs far slower than real time (busy phases), so a short host tap would last only a few ms of
+            // guest time and the keypad scan/debounce would miss it. Keep every key down for at least kMinHold of guest time.
+            const int ki = static_cast<int>(k);
+            if (ev.type == SDL_KEYDOWN) {
+              held_since[ki] = m.now();
+              pending_release.erase(ki);
+              m.keypad.set(k, true);
+            } else if (m.now() - held_since[ki] >= kMinHold) {
+              m.keypad.set(k, false);
+            } else {
+              pending_release[ki] = held_since[ki] + kMinHold;
+            }
+          }
         }
+      }
+      for (auto it = pending_release.begin(); it != pending_release.end();) {  // deferred releases that are now due
+        if (m.now() >= it->second) { m.keypad.set(static_cast<taurus::Key>(it->first), false); it = pending_release.erase(it); }
+        else ++it;
       }
       double w = wall();
       if (run_seconds > 0 && w >= run_seconds) break;
