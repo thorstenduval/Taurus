@@ -194,13 +194,12 @@ class Arm926 {
   u32 spsr_[6] = {};
   u32 sp_bank_[6] = {}, lr_bank_[6] = {};
   u32 fiq_r8_12_[5] = {}, usr_r8_12_[5] = {};
-  u32 pc_ = 0, npc_ = 0, insn_len_ = 4;
+  u32 pc_ = 0, npc_ = 0;
   bool user_ = false;  // current mode is User
 
   bool irq_ = false, fiq_ = false, halted_ = false, stop_req_ = false;
   u64 icount_ = 0;
   u32 ring_[64] = {};
-  u32 ring_pos_ = 0;
 
   // Hooks
   std::unordered_map<u32, std::function<bool(Arm926&)>> hooks_;

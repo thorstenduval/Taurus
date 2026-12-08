@@ -171,3 +171,8 @@ TAURUS_NANDLOG now takes a block range (e.g. 240-300).
   LTO, O(1) TLB flush (epoch tags). Tried, no gain: bigger TLB, PGO. Profiler: TAURUS_PROF=1 (instruction-weighted, per-200M-insn phase tables,
   TAURUS_PROF_FROM=secs). Findings: boot + first start burn ~1 G insns in the first 20 s guest; hot spots there are the soft divide
   (0xF0104AA4 / 0xF01087D0), text layout (0xF0403CAA, 0xF04A327E) and table searches (0xF05DCE6A); later idle phases are strlen-heavy.
+- CPU core tightened (session 10b): run() now has the try block around the whole inner loop, the instruction counter is the loop counter and the
+  PC-history index, insn_len_ removed, cond table hoisted, CPU sources built as one unit (src/cpu/cpu_unity.cpp). Bare-core Thumb loop: ~17 -> ~40 MIPS
+  (A/B interleaved; the host is shared/loaded so only interleaved comparisons mean anything). Real firmware only ~12-25% faster: the rest is cache/memory
+  behaviour of the large guest working set. Next structural step would be a predecoded instruction cache. Cycle count of the 1 G-insn run is unchanged
+  (5993980537), i.e. behaviour is identical.

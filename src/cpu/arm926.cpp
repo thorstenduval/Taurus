@@ -115,8 +115,7 @@ void Arm926::branch_ex(u32 target) {
   else { cpsr_ &= ~PSR_T; npc_ = target & ~3u; }
 }
 
-bool Arm926::cond_pass(u32 cond) const {
-  static const std::array<u16, 16> table = [] {
+static const std::array<u16, 16> kCondTable = [] {
     std::array<u16, 16> t{};
     for (u32 c = 0; c < 16; ++c)
       for (u32 f = 0; f < 16; ++f) {
@@ -136,8 +135,10 @@ bool Arm926::cond_pass(u32 cond) const {
         if (r) t[c] |= static_cast<u16>(1u << f);
       }
     return t;
-  }();
-  return (table[cond] >> (cpsr_ >> 28)) & 1;
+}();
+
+bool Arm926::cond_pass(u32 cond) const {
+  return (kCondTable[cond] >> (cpsr_ >> 28)) & 1;
 }
 
 void Arm926::enter_exception(Exc e, u32 lr) {
@@ -177,13 +178,13 @@ u32 Arm926::fetch_skewed(u32 va, bool thumb) {
   return thumb ? bus_.read16(pa) : bus_.read32(pa);
 }
 
+// Single-instruction step (used by tests/debug); the hot path is the inlined copy in run().
 void Arm926::step() {
   const u32 pc = pc_;
-  ring_[ring_pos_++ & 63] = pc;
+  ring_[icount_ & 63] = pc;
   ++icount_;
   const bool th = cpsr_ & PSR_T;
-  insn_len_ = th ? 2 : 4;
-  npc_ = pc + insn_len_;
+  npc_ = pc + (th ? 2 : 4);
   try {
     if (th) {
       u32 insn = pipe_skew_ ? fetch_skewed(pc, true) : fetch16(pc);
@@ -204,38 +205,70 @@ void Arm926::step() {
   pc_ = npc_;
 }
 
+#define TAURUS_UNLIKELY(x) __builtin_expect(!!(x), 0)
+
+// Hot loop. The try block encloses the whole inner loop (zero cost until something throws), so the per-instruction path has no
+// exception bookkeeping and the instruction counter doubles as the loop counter and the PC-history index.
 int Arm926::run(int max_instructions) {
   if (bus_.generation() != bus_gen_) {
     bus_gen_ = bus_.generation();
     flush_tlb();
   }
-  int n = 0;
-  while (n < max_instructions && !stop_req_) {
-    if (irq_ || fiq_) {
-      halted_ = false;
-      if (fiq_ && !(cpsr_ & PSR_F)) {
-        enter_exception(Exc::Fiq, pc_ + 4);
-        pc_ = npc_;
-      } else if (irq_ && !(cpsr_ & PSR_I)) {
-        enter_exception(Exc::Irq, pc_ + 4);
-        pc_ = npc_;
-      }
-    }
-    if (halted_) break;
-    if (has_hooks_ && hook_bloom_[(pc_ >> 1) & 0x3FFF]) {
-      auto it = hooks_.find(pc_);
-      if (it != hooks_.end() && it->second(*this)) {
-        ring_[ring_pos_++ & 63] = pc_;
+  const u64 start = icount_;
+  const u64 limit = start + static_cast<u64>(max_instructions);
+  bool th = false;
+  while (icount_ < limit && !stop_req_) {
+    try {
+      while (icount_ < limit) {
+        if (TAURUS_UNLIKELY(irq_ | fiq_)) {
+          halted_ = false;
+          if (fiq_ && !(cpsr_ & PSR_F)) {
+            enter_exception(Exc::Fiq, pc_ + 4);
+            pc_ = npc_;
+          } else if (irq_ && !(cpsr_ & PSR_I)) {
+            enter_exception(Exc::Irq, pc_ + 4);
+            pc_ = npc_;
+          }
+        }
+        if (TAURUS_UNLIKELY(halted_ | stop_req_)) goto done;
+        const u32 pc = pc_;
+        if (TAURUS_UNLIKELY(has_hooks_) && hook_bloom_[(pc >> 1) & 0x3FFF]) {
+          auto it = hooks_.find(pc);
+          if (it != hooks_.end() && it->second(*this)) {
+            ring_[icount_ & 63] = pc_;
+            ++icount_;
+            continue;
+          }
+        }
+        ring_[icount_ & 63] = pc;
         ++icount_;
-        ++n;
-        continue;
+        th = cpsr_ & PSR_T;
+        npc_ = pc + (th ? 2 : 4);
+        if (th) {
+          u32 insn = TAURUS_UNLIKELY(pipe_skew_) ? fetch_skewed(pc, true) : fetch16(pc);
+          r_[15] = pc + 4;
+          exec_thumb(insn);
+        } else {
+          u32 insn = TAURUS_UNLIKELY(pipe_skew_) ? fetch_skewed(pc, false) : fetch32(pc);
+          r_[15] = pc + 8;
+          exec_arm(insn);
+        }
+        pc_ = npc_;
       }
+    } catch (const DataAbortEx&) {
+      enter_exception(Exc::DataAbort, pc_ + 8);
+      pc_ = npc_;
+    } catch (const PrefetchAbortEx&) {
+      enter_exception(Exc::PrefetchAbort, pc_ + 4);
+      pc_ = npc_;
+    } catch (const UndefinedEx&) {
+      enter_exception(Exc::Undef, pc_ + (th ? 2 : 4));
+      pc_ = npc_;
     }
-    step();
-    ++n;
   }
+done:
   stop_req_ = false;
-  return n;
+  return static_cast<int>(icount_ - start);
 }
 
 void Arm926::add_exec_hook(u32 addr, std::function<bool(Arm926&)> fn) {
@@ -260,7 +293,7 @@ void Arm926::clear_exec_hooks() {
 
 std::array<u32, 64> Arm926::pc_history() const {
   std::array<u32, 64> out{};
-  for (u32 i = 0; i < 64; ++i) out[i] = ring_[(ring_pos_ + i) & 63];
+  for (u32 i = 0; i < 64; ++i) out[i] = ring_[(icount_ + i) & 63];
   return out;
 }
 

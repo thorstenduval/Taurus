@@ -17,11 +17,7 @@ endif()
 add_library(taurus_core STATIC
   src/common/log.cpp
   src/mem/bus.cpp
-  src/cpu/arm926.cpp
-  src/cpu/arm_exec.cpp
-  src/cpu/thumb_exec.cpp
-  src/cpu/cp15.cpp
-  src/cpu/mmu.cpp
+  src/cpu/cpu_unity.cpp
   src/hw/onenand.cpp
   src/hw/unknown.cpp
   src/hw/cbus.cpp
