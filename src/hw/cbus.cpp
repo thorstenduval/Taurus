@@ -45,7 +45,13 @@ void Pearl::raise_int(u32 bit) {
 }
 
 void Pearl::write(u32 reg, u16 val) {
-  if (reg == 1) events_ &= static_cast<u16>(~val);
+  if (reg == 1) {  // interrupt status: write-1-to-clear; the written value is not a register value (reads return only pending bits)
+    events_ &= static_cast<u16>(~val);
+    update_line();
+    if (log::first_time(0xC1000000ull + reg))
+      TLOG(log::Cat::hw, log::Level::Info, "PEARL: write reg %u = 0x%04x", reg, val);
+    return;
+  }
   regs_[reg] = val;
   if (reg == 1 || reg == 2) update_line();
   if (log::first_time(0xC1000000ull + reg))

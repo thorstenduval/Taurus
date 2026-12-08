@@ -1,4 +1,6 @@
 #include <map>
+#include <memory>
+#include <functional>
 #include <algorithm>
 #include <vector>
 #include "machine/raps2.h"
@@ -35,6 +37,17 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
   pearl.on_irq = [this](bool line) {
     if (line) intc.raise(0xD5);
   };
+  // Pearl RTC (Retu-style status bits: 2 second, 3 minute, 4 day, 5 alarm). The firmware unmasks the minute and alarm bits (reg 2 =
+  // 0xFDD7) and reads the time registers 3/4 once at boot (0 = power-on time); the S40 clock only refreshes on the minute
+  // interrupt, so raise it every minute of guest time. TAURUS_NORTC=1 disables.
+  if (!std::getenv("TAURUS_NORTC")) {
+    auto minute = std::make_shared<std::function<void()>>();
+    *minute = [this, minute] {
+      pearl.raise_int(3);
+      sched.schedule(60ull * kCpuHz, *minute);
+    };
+    sched.schedule(60ull * kCpuHz, *minute);
+  }
   if (const char* e = std::getenv("TAURUS_LCDDUMP")) {  // prefix: save every completed frame as PREFIX_<n>.ppm
     std::string prefix = e;
     lcd.on_frame = [this, prefix] {

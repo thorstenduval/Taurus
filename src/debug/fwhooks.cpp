@@ -2,6 +2,7 @@
 #include "debug/fwhooks.h"
 
 #include <cstdio>
+#include <map>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -196,6 +197,14 @@ void install_fw_hooks(Raps2& m) {
   if (std::getenv("TAURUS_PHASELOG"))  // ISA phase end-of-pass check 0xF03AD5EE: handled (r6) vs completed (r7) objects
     m.cpu.add_exec_hook(0xF03AD5EE, [&m](Arm926& c) {
       std::printf("PHASE i=%llu handled=%u done=%u r0=%08x\n", static_cast<unsigned long long>(c.instr_count()), c.reg(6), c.reg(7), c.reg(0));
+      return false;
+    });
+  // TAURUS_TIMERSTART=1: log every OS message timer start 0xF0466B30(id, ms) with caller and guest time (first 30 calls per id).
+  if (std::getenv("TAURUS_TIMERSTART"))
+    m.cpu.add_exec_hook(0xF0466B30, [&m](Arm926& c) {
+      static std::map<u32, int> per_id;
+      if (per_id[c.reg(0)]++ < 30)
+        std::printf("TSTART t=%.3f id=%x ms=%u lr=%08x\n", static_cast<double>(m.now()) / static_cast<double>(Raps2::kCpuHz), c.reg(0), c.reg(1), c.reg(14));
       return false;
     });
   if (std::getenv("TAURUS_SENDLOG")) {
