@@ -97,17 +97,17 @@ void install_loader_patches(Raps2& m) {
 // with (r0 = drive id, r1 = first sector, r2 = count, r3 = buffer); both return 0 on success. Drive 3 is the user flash
 // volume (C:, XSR partition 0x0A, STL on top of the OneNAND). A fresh flash has an empty STL, so the kernel would
 // format it and the S40 UI finds none of its predef* files (variant_defaults.wbxml, ...). We serve drive 3 from a host
-// FAT16 image built from the content image of the firmware package (tools/cnt_image.py), kept in host memory
-// (writes are not persistent). Without the image file the real path runs.
-static std::vector<u8>* load_cdrive() {
-  static std::vector<u8> img;
+// FAT16 image built from the content image of the firmware package (tools/cnt_image.py), kept in host memory;
+// machine/state.cpp writes the changes to the phone memory directory. Without the image file the real path runs.
+CDrive& cdrive() {
+  static CDrive d;
   static bool tried = false;
-  if (tried) return img.empty() ? nullptr : &img;
+  if (tried) return d;
   tried = true;
   std::vector<std::string> cands;
   if (const char* e = std::getenv("TAURUS_CDRIVE")) cands.push_back(e);
-  // The "lite" image (tools/cdrive_lite.py) lacks the preinstalled Java suites, whose first-boot installation starves the UI.
-  if (!std::getenv("TAURUS_FULLC")) {
+  // TAURUS_LITEC=1: the image without the preinstalled Java suites (tools/cdrive_lite.py): shorter first boot, no games and apps.
+  if (std::getenv("TAURUS_LITEC")) {
     cands.push_back("firmware/rm540_11.00/c_drive_lite.img");
     cands.push_back("../firmware/rm540_11.00/c_drive_lite.img");
   }
@@ -118,18 +118,19 @@ static std::vector<u8>* load_cdrive() {
       std::fseek(f, 0, SEEK_END);
       long n = std::ftell(f);
       std::fseek(f, 0, SEEK_SET);
-      img.resize(static_cast<size_t>(n));
-      if (std::fread(img.data(), 1, img.size(), f) != img.size()) img.clear();
+      d.img.resize(static_cast<size_t>(n));
+      if (std::fread(d.img.data(), 1, d.img.size(), f) != d.img.size()) d.img.clear();
       std::fclose(f);
-      if (!img.empty()) { TLOG(log::Cat::boot, log::Level::Info, "HLE: C: drive image %s (%zu bytes)", c.c_str(), img.size()); break; }
+      if (!d.img.empty()) { TLOG(log::Cat::boot, log::Level::Info, "HLE: C: drive image %s (%zu bytes)", c.c_str(), d.img.size()); break; }
     }
-  return img.empty() ? nullptr : &img;
+  d.dirty.assign((d.img.size() + CDrive::kChunk - 1) / CDrive::kChunk, 0);
+  return d;
 }
 
 static const u32 kCDrive = std::getenv("TAURUS_CDRIVEID") ? static_cast<u32>(std::strtoul(std::getenv("TAURUS_CDRIVEID"), nullptr, 0)) : 0;
 
 static void install_cdrive_hle(Raps2& m) {
-  if (std::getenv("TAURUS_NOCDRIVE") || !load_cdrive()) return;
+  if (std::getenv("TAURUS_NOCDRIVE") || cdrive().img.empty()) return;
   // open(drive) 0xF0340884: mark the drive as mounted with the geometry of an XSR volume (entry layout as filled by
   // 0xF03408C6..EC: +0 u32 bytes/sector, +4/+6/+8/+0xA u16 sector/page counts, +0xC drive id, +0xD mounted flag).
   m.cpu.add_exec_hook(0xF0340884, [&m](Arm926& c) {
@@ -154,13 +155,13 @@ static void install_cdrive_hle(Raps2& m) {
   m.cpu.add_exec_hook(0xF0340BA2, [&m](Arm926& c) {
     u8 id = 0;
     m.read_guest(0xD967AADCu + c.reg(5) * 16 + 0xC, &id, 1);
-    if (id == kCDrive) c.set_reg(0, static_cast<u32>(load_cdrive()->size() / 512) + 0x100);
+    if (id == kCDrive) c.set_reg(0, static_cast<u32>(cdrive().img.size() / 512) + 0x100);
     return false;
   });
   for (int wr = 0; wr < 2; ++wr)
     m.cpu.add_exec_hook(wr ? 0xF03409E6u : 0xF034092Eu, [&m, wr](Arm926& c) {
       if (c.reg(0) != kCDrive) return false;
-      std::vector<u8>& img = *load_cdrive();
+      std::vector<u8>& img = cdrive().img;
       // The kernel expects an MBR in sector 0 (0xF01F8F46: partition type at +0x1C2 must pass 0xF01F5D32) and the FAT16
       // boot sector at the partition start; the content image is the bare volume, so we put it behind a synthetic MBR.
       const u32 kStart = 0x80;
@@ -183,7 +184,11 @@ static void install_cdrive_hle(Raps2& m) {
           p = &img[static_cast<size_t>(sec - kStart) * 512];
         }
         if (wr) {
-          if (sec >= kStart) m.read_guest(buf + k * 512, &img[static_cast<size_t>(sec - kStart) * 512], 512);
+          if (sec >= kStart) {
+            const size_t off = static_cast<size_t>(sec - kStart) * 512;
+            m.read_guest(buf + k * 512, &img[off], 512);
+            cdrive().mark(off, 512);
+          }
         } else {
           m.write_guest(buf + k * 512, p, 512);
         }
@@ -301,7 +306,7 @@ void install_hle_patches(Raps2& m) {
     c.set_pc(c.reg(14));
     return true;
   });
-  // PATCH (CBUS access spacing): the pin read-modify-write routine at 0xF0310880 waits at 0xF03108F0.. until the 4 bit coarse
+  // PATCH (CBUS access spacing): the pin read-modify-write routine at 0xF0310880 waits at 0xF03108F0.. until the coarse
   // counter (0x20039490, one tick = 32.768 kHz = 9140 cycles) is at least 4 ticks past the last access, calling the 1 us delay
   // (300 cycles) each pass: ~120 passes per Pearl access, each ending the CPU time slice. Jump most of the wait in one go.
   m.cpu.add_exec_hook(0xF03108F0, [&m](Arm926&) {
@@ -371,6 +376,26 @@ void install_hle_patches(Raps2& m) {
     w32(c.reg(4) + 8, c.reg(7));
     return false;
   });
+  // Java System.getProperty("wireless.messaging.sms.smsc"), MCUSW1 0xF37FF0F8: asks the SIM/SMS server and blocks the Java thread
+  // until the reply comes. There is no modem, so it never comes, and the thread keeps SharedObjects' property lock: every other
+  // System.getProperty() (first of all System.<clinit> of each new MIDlet) then waits for ever and the VM spins. Answer like the
+  // reply handler 0xF37FF05E does for a reply without an SMSC element: the (empty) string buffer 0xD9D059F0.
+  m.cpu.add_exec_hook(0xF37FF0F8, [](Arm926& c) {
+    c.set_reg(0, 0xD9D059F0);
+    c.set_pc(c.reg(14));
+    return true;
+  });
+  // Java sound (MMAPI): the media server (task 0x39, resource 0x75) answers "open" (0x12) of the Java task (0x13) with 0x13 <status>.
+  // Starting such a player hands the audio to the DSP, which is not emulated, and the MIDlet waits for ever (Bounce Tales, Block'd).
+  // Report the open as failed instead: MMAPI throws a MediaException and the game goes on without sound. TAURUS_JSOUND=1: leave it.
+  if (!std::getenv("TAURUS_JSOUND"))
+    m.cpu.add_exec_hook(0xF0474A9E, [&m](Arm926& c) {
+      if (c.reg(0) != 0x13) return false;
+      u8 b[11] = {}, task = 0;
+      if (!m.read_guest(0xD9C332A6, &task, 1) || task != 0x39 || !m.read_guest(c.reg(1), b, sizeof b)) return false;
+      if (b[3] == 0x75 && b[9] == 0x13 && b[10] == 0) m.write_guest8(c.reg(1) + 10, 1);
+      return false;
+    });
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

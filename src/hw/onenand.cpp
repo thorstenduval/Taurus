@@ -242,7 +242,7 @@ void OneNand::execute(u16 cmd) {
       }
       if (lock_[blk] != 1)
         TLOG(Cat::onenand, Level::Warn, "program of locked block %u (not enforced, pc=0x%08x)", blk, pc());
-      dirty_ = true;
+      mark_dirty(blk);
       complete(INT_WRITE);
       return;
     }
@@ -253,7 +253,7 @@ void OneNand::execute(u16 cmd) {
         u8* d = main_.data() + pidx * kPageSize + s * 512;
         for (u32 i = 0; i < 512; ++i) d[i] &= msrc[i];
       }
-      dirty_ = true;
+      mark_dirty(blk);
       complete(INT_WRITE);
       return;
     }
@@ -267,6 +267,7 @@ void OneNand::execute(u16 cmd) {
       multi_erase_.push_back(blk);
       for (u32 b : multi_erase_) {
         if (b >= kBlocks) continue;
+        mark_dirty(b);
         if (lock_[b] != 1)
           TLOG(Cat::onenand, Level::Warn, "erase of locked block %u (not enforced, pc=0x%08x)", b, pc());
         std::memset(main_.data() + static_cast<size_t>(b) * kBlockSize, 0xFF, kBlockSize);
@@ -274,7 +275,7 @@ void OneNand::execute(u16 cmd) {
                     kPagesPerBlock * kSpareSize);
       }
       multi_erase_.clear();
-      dirty_ = true;
+      mark_dirty(blk);
       complete(INT_ERASE);
       return;
     }

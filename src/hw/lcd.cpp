@@ -94,6 +94,8 @@ void LcdInterface::command(u8 c) {
   switch (c) {
     case 0x29: display_on_ = true; break;
     case 0x28: display_on_ = false; break;
+    case 0x35: te_on_ = true; break;
+    case 0x34: te_on_ = false; break;
     case 0x2C: lcd_.set_window(lcd_.win_x0(), lcd_.win_y0(), lcd_.win_x1(), lcd_.win_y1()); break;  // rewind the cursor
     default: break;
   }

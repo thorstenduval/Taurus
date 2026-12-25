@@ -158,6 +158,48 @@ void install_fw_hooks(Raps2& m) {
       });
     }
   }
+  // TAURUS_JTHROW=1: Java exceptions. Hooks the VM's throw helper 0xF05878B8(handle) (bytecode athrow and the VM's own throws) and
+  // prints the exception class, its message and the Java call chain. VM layouts (CLDC HI): object +0 = class; class +8 / +0xC =
+  // package / name symbol; symbol +4 = length (u16), text at +8; method +0 = name index, +0x18 = class; frame +0 = method,
+  // +0x18 = caller's frame; the interpreter keeps its frame pointer in r11, saved to 0xD95FB42C on VM calls.
+  if (std::getenv("TAURUS_JTHROW"))
+    m.cpu.add_exec_hook(0xF05878B8, [&m](Arm926& c) {
+      auto text = [&m](u32 sym) {
+        std::string t;
+        const u32 n = m.read_guest32(sym + 4) & 0xFFFF;
+        for (u32 i = 0; i < n && i < 80; ++i) { u8 ch = 0; m.read_guest(sym + 8 + i, &ch, 1); t += ch >= 32 && ch < 127 ? static_cast<char>(ch) : '?'; }
+        return t;
+      };
+      auto cls = [&](u32 k) { return text(m.read_guest32(k + 8)) + "/" + text(m.read_guest32(k + 0xC)); };
+      const u32 obj = m.read_guest32(c.reg(0));
+      std::printf("JTHROW i=%llu %s", static_cast<unsigned long long>(c.instr_count()), cls(m.read_guest32(obj)).c_str());
+      const u32 str = m.read_guest32(obj + 4);  // Throwable.message: String {class, char[], offset, count}
+      if (str > 0xD0000000u) {
+        const u32 arr = m.read_guest32(str + 4), off = m.read_guest32(str + 8), n = m.read_guest32(str + 12);
+        std::printf(" \"");
+        for (u32 i = 0; i < n && i < 120; ++i) { u8 ch[2] = {}; m.read_guest(arr + 8 + (off + i) * 2, ch, 2); std::printf("%c", ch[1] || ch[0] < 32 || ch[0] > 126 ? '?' : ch[0]); }
+        std::printf("\"");
+      }
+      std::printf("\n");
+      u32 fp = m.read_guest32(0xD95FB42Cu);
+      for (int k = 0; k < 14 && fp > 0xD0000000u; ++k) {
+        const u32 me = m.read_guest32(fp);
+        if (me < 0xD0000000u) break;
+        std::printf("    at %08x %s name#%x sig#%x\n", me, cls(m.read_guest32(me + 0x18)).c_str(), m.read_guest32(me) & 0xFFFF, m.read_guest32(me) >> 16);
+        fp = m.read_guest32(fp + 0x18);
+      }
+      return false;
+    });
+  // TAURUS_JSLEEP=1: Java timed waits (VM 0xF05898EC(thread, -, ms)) and their time-outs (0xF058996E), with VM time and guest time.
+  if (std::getenv("TAURUS_JSLEEP"))
+    for (u32 pc : {0xF05898ECu, 0xF058996Eu})
+      m.cpu.add_exec_hook(pc, [&m, pc](Arm926& c) {
+        const u32 th = pc == 0xF05898ECu ? c.reg(0) : m.read_guest32(0xD9D08890u + 0x14);
+        std::printf("%s i=%llu t=%.4f vm=%u:%u thread=%x wake=%u ms=%u\n", pc == 0xF05898ECu ? "JWAIT" : "JTIMEOUT", static_cast<unsigned long long>(c.instr_count()),
+                    static_cast<double>(m.now()) / static_cast<double>(Raps2::kCpuHz), m.read_guest32(0xD9D0881Cu), m.read_guest32(0xD9D08818u),
+                    m.read_guest32(th + 0x60), m.read_guest32(th + 0x34), c.reg(2));
+        return false;
+      });
   // TAURUS_FSLOG=1: log the path of every file open (kernel 0xF0336A3A(wide path, flags, mode)).
   if (std::getenv("TAURUS_FSLOG"))
     m.cpu.add_exec_hook(0xF0336A3A, [&m](Arm926& c) {

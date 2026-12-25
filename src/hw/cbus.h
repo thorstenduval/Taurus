@@ -22,12 +22,25 @@ class Pearl {
   void set_adc(u32 channel, u16 value) { adc_[channel & 31] = value & 0x3FF; }
   void write(u32 reg, u16 val);
   void set(u32 reg, u16 val) { regs_[reg] = val; }
+  u16 stored(u32 reg) const { return get(reg); }
   // Interrupt side: bit n of reg 1 (status) is set by raise_int(n); reads of reg 1 return it ORed into the stored
   // value; writing a 1 to a bit acknowledges it. The line is asserted while an unmasked (reg 2 = mask, 1 = masked)
   // event bit is pending; `on_irq` is called when the line level changes.
   void raise_int(u32 bit);
   bool irq_line() const { return (events_ & ~get(2)) != 0; }
   std::function<void(bool)> on_irq;
+  // Real-time clock (register layout of Nokia's Retu): reg 3 = day counter << 8 | seconds, reg 4 = hours << 8 | minutes, reg 5 =
+  // hours << 8 | minutes of the alarm (minute 61 = none). With bit 15 of reg 5 set, the hours/minutes written there set the
+  // clock instead (firmware 0xF01E9182). The day counter is free running (the firmware keeps the date of day 0 itself).
+  // Time base: `now_fn` in cycles of `hz`; rtc_minute() must be called on every rtc_next_minute().
+  std::function<u64()> now_fn;
+  std::function<void()> on_rtc_set;  // the minute boundary moved
+  u64 hz = 1;
+  u64 rtc_cycles() const { return (now_fn ? now_fn() : 0) + rtc_base_; }
+  u64 rtc_seconds() const { return rtc_cycles() / hz; }
+  void set_rtc_seconds(u64 s);
+  u64 cycles_to_minute() const { return 60 * hz - rtc_cycles() % (60 * hz); }
+  void rtc_minute();
   u16 get(u32 reg) const {
     auto it = regs_.find(reg);
     return it == regs_.end() ? 0 : it->second;
@@ -37,6 +50,7 @@ class Pearl {
   std::map<u32, u16> regs_;
   u16 adc_[32] = {};
   u16 events_ = 0;
+  u64 rtc_base_ = 0;  // may wrap: added modulo 2^64
   bool line_ = false;
   void update_line();
 };

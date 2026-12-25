@@ -21,6 +21,32 @@
 
 namespace taurus {
 
+void Raps2::schedule_rtc_minute(std::shared_ptr<u64> gen) {
+  const u64 g = ++*gen;
+  sched.schedule(pearl.cycles_to_minute(), [this, gen, g] {
+    if (g != *gen) return;
+    pearl.rtc_minute();
+    schedule_rtc_minute(gen);
+  });
+}
+
+// Tearing-effect line of the display: one pulse per refresh (60 Hz) on GPIO pin 0x19, IRQ 0xD0. The display driver (0xF02FCCDE..)
+// sends 0x35 (TE on), enables the pin and starts the pixel DMA of a large update only at the next pulse, which disables it again.
+void Raps2::schedule_vsync() {
+  if (vsync_scheduled_ || !(gpio_en_[0] & kTePin)) return;
+  vsync_scheduled_ = true;
+  const u64 frame = kCpuHz / 60;
+  sched.schedule(frame - now() % frame, [this] {
+    vsync_scheduled_ = false;
+    if (!(gpio_en_[0] & kTePin)) return;
+    if (lcd_if.te_on()) {
+      gpio_pending_[0] |= kTePin;
+      intc.raise(0xD0);
+    }
+    schedule_vsync();
+  });
+}
+
 Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
   fw_log = [this](const std::string& tag, const std::string& msg) {
     std::string line = "[" + tag + "] " + msg;
@@ -39,15 +65,13 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
     if (line) intc.raise(0xD5);
   };
   // Pearl RTC (Retu-style status bits: 2 second, 3 minute, 4 day, 5 alarm). The firmware unmasks the minute and alarm bits (reg 2 =
-  // 0xFDD7) and reads the time registers 3/4 once at boot (0 = power-on time); the S40 clock only refreshes on the minute
-  // interrupt, so raise it every minute of guest time. TAURUS_NORTC=1 disables.
+  // 0xFDD7); the S40 clock refreshes on the minute interrupt. TAURUS_NORTC=1 disables the interrupt.
+  pearl.hz = kCpuHz;
+  pearl.now_fn = [this] { return now(); };
   if (!std::getenv("TAURUS_NORTC")) {
-    auto minute = std::make_shared<std::function<void()>>();
-    *minute = [this, minute] {
-      pearl.raise_int(3);
-      sched.schedule(60ull * kCpuHz, *minute);
-    };
-    sched.schedule(60ull * kCpuHz, *minute);
+    auto gen = std::make_shared<u64>(0);  // setting the clock moves the minute boundary: events of older generations are void
+    pearl.on_rtc_set = [this, gen] { schedule_rtc_minute(gen); };
+    schedule_rtc_minute(gen);
   }
   if (const char* e = std::getenv("TAURUS_LCDDUMP")) {  // prefix: save every completed frame as PREFIX_<n>.ppm
     std::string prefix = e;
@@ -252,16 +276,12 @@ void Raps2::build_memory_map() {
   for (u32 a : {0x20039A8Cu, 0x20039ACCu, 0x20039B0Cu, 0x20039B4Cu}) p3->override_read_fn(a, [](u32 stored) { return stored | 0x10; });
   // 0x20039480: free-running timer block (kernel delay loop at MCUSW 0xF0310BC2, ADA 0x1760):
   //   +0x0C fine counter 0..1171 (1172 ticks = one 32.768 kHz period, i.e. a 38.4 MHz clock),
-  //   +0x10 coarse counter, 4 bit (counts 32.768 kHz periods, wraps at 16), +0x14 latch (write).
-  // The MCU runs at 299.52 MHz and we count one cycle per instruction.
-  p3->override_read_fn(0x2003948C, [this](u32) {
-    u64 t = (now() % 299520000ull) * 32768ull;
-    return static_cast<u32>(((t * 1172ull) / 299520000ull) % 1172ull);
-  });
-  p3->override_read_fn(0x20039490, [this](u32) {
-    u64 t = (now() % 299520000ull) * 32768ull;
-    return static_cast<u32>((t / 299520000ull) % 16ull);
-  });
+  //   +0x10 coarse counter: 32 bits, counts 32.768 kHz periods, +0x14 latch (write).
+  // The coarse counter is the kernel's system clock: 0xF047962C extends it to 64 bits (new < old = it wrapped, +2^32 ticks) and
+  // 0xF0479656 makes milliseconds of it (Java's time, ...). Never make it narrower: each early wrap is a jump of 36 hours.
+  // The MCU runs at 299.52 MHz and we count one cycle per instruction: 9140.625 = 73125 / 8 cycles per period.
+  p3->override_read_fn(0x2003948C, [this](u32) { return static_cast<u32>((now() * 8 % 73125) * 1172 / 73125); });
+  p3->override_read_fn(0x20039490, [this](u32) { return static_cast<u32>(now() * 8 / 73125); });
   // 0x20038B04..B18: MCU/DSP semaphore registers (6 words). The kernel writes -1 to mark one "not ready" and then
   // spins until its value is >= 1 (MCUSW 0xF05EB640); the DSP side sets them when its boot code is up. We have no
   // DSP, so HLE the DSP: shortly after the MCU writes -1 the register becomes 1 (see docs/hardware.md).
@@ -282,7 +302,7 @@ void Raps2::build_memory_map() {
     if (addr == 0x20031CC8) gpio_out_ &= ~val;
     if (addr == 0x20031CF8) gpio_dir_ |= val;    // direction set (pin function "output")
     if (addr == 0x20031CF4) gpio_dir_ &= ~val;   // direction clear (input)
-    if (addr >= 0x20038240 && addr < 0x20038250) { gpio_en_[(addr >> 2) & 3] |= val; gpio_irq_update(); }
+    if (addr >= 0x20038240 && addr < 0x20038250) { gpio_en_[(addr >> 2) & 3] |= val; gpio_irq_update(); schedule_vsync(); }
     if (addr >= 0x20038250 && addr < 0x20038260) gpio_en_[(addr >> 2) & 3] &= ~val;
     if (addr >= 0x20038280 && addr < 0x20038290) { gpio_pending_[(addr >> 2) & 3] &= ~val; gpio_irq_update(); }
     // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),

@@ -53,6 +53,7 @@ class LcdInterface : public UnknownDevice {
   void write(u32 addr, u32 val, int size) override;
   u64 pixel_words() const { return pixel_words_; }
   bool display_on() const { return display_on_; }
+  bool te_on() const { return te_on_; }  // tearing-effect (vsync) output enabled (commands 0x35 / 0x34)
 
  private:
   void command(u8 c);
@@ -62,7 +63,7 @@ class LcdInterface : public UnknownDevice {
   u32 ctrl_ = 0, last_data_ = 0, remaining_ = 0, nparam_ = 0, mode_ = 0;
   u8 cmd_ = 0, params_[8] = {}, pix_[3] = {};
   u32 pix_n_ = 0;
-  bool display_on_ = false, log_ = false;
+  bool display_on_ = false, te_on_ = false, log_ = false;
   u64 pixel_words_ = 0;
 };
 

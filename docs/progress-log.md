@@ -200,3 +200,28 @@ TAURUS_NANDLOG now takes a block range (e.g. 240-300).
   a page-table walk per byte in read_guest, C: drive sector copies through 512 read_guest32 calls. Fixed.
 - `tools/cpu_diff.py` did not start on Python 3.14 (tools/dis.py shadowed the stdlib module). Fixed.
 - Next: user testing on the real UI (what works, what does not).
+
+## Session 12 (2026-12-25): fixes from the first user test of the JIT build
+Hardware model bugs (each one showed as hangs, stutters or odd UI states):
+- Interrupt controller +0x88/+0x8C/+0x90 is a nesting global mask. It was treated as plain registers, so no kernel critical section was
+  ever protected: an IRQ between "current task = X" and the stack switch saved X's context on another task's stack.
+- Kernel clock counter 0x20039490 is 32 bits wide, not 4 (`now*8/73125`; fine part at 0x2003948C). With 4 bits the kernel and Java
+  clocks jumped 131,072 s per wrap (Mobile IM restarted for ever, time-outs fired at once).
+- Display tearing-effect line: GPIO pin 0x19 (group 0 bit 25), IRQ 0xD0, 60 Hz while the pin is enabled. The display driver waits for it
+  before large updates; without it lists stayed unpainted for up to 20 s.
+- Pearl reg 34: bit 15 = USB ID pin (1 = open), bit 2 = VBUS valid. With ID low the USB server (task 0x3E) broadcast "Connected device uses
+  too much power" every 0.5 s and the UI rebuilt that note each time (the slow Apps list).
+- Pearl RTC: regs 3/4 count, reg 5 with bit 15 set sets the clock, minute/alarm interrupts. At boot the firmware (0xF01E7472) asks for the
+  date again unless regs 5 (alarm) and 6 (calibration) still hold the values it saved.
+HLE:
+- 0xF37FF0F8 (`wireless.messaging.sms.smsc`): empty answer instead of waiting for the SIM; the wait blocked every new MIDlet.
+- Media server "open player" reply to Java is turned into a failure (no DSP), so games run silently instead of waiting for ever.
+  `TAURUS_JSOUND=1` switches this off for work on sound.
+New: full C: image by default (`TAURUS_LITEC=1` = lite), saved state (`src/machine/state.cpp`), window dims on display off, `--shot`, `--until`,
+`TAURUS_JTHROW` (Java exceptions with backtrace), `TAURUS_JSLEEP`, `TAURUS_PROBEMAX`.
+Checked: ctest 6/6; JIT = interpreter after 1.5 G instructions (registers, cycles, picture); clock on screen; second start without date screen.
+Open:
+- Sound: the media server (0x39) sends request 0x80 to the audio server (0x23), which looks up buffers in the DSP's shared-memory table
+  (0xF05E0508, base pointer at 0xD9C3E47C) and waits for the DSP. Needs DSP emulation or a host synthesizer at that level.
+- Radio: "Radio off" right after start; the FM tuner on I2C (reads are not modelled) is the likely reason, not traced.
+- No "start without SIM?" question; Block'd: OutOfMemoryError after Play (not examined).

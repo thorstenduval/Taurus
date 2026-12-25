@@ -9,3 +9,4 @@ docs/screens/
 *.bundle
 build/
 build-*/
+state/

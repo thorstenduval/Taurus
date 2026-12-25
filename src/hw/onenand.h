@@ -6,7 +6,9 @@
 //   0x1E000.. ID/config registers, 0x1E200.. start addresses, 0x1E400 start buffer, 0x1E440 command,
 //   0x1E480 controller status, 0x1E482 interrupt, 0x1FE00 ECC status.
 // Commands complete instantly (interrupt/status updated during the command write).
+#include <algorithm>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "common/types.h"
@@ -40,6 +42,10 @@ class OneNand : public MmioDevice {
   u8* spare_data() { return spare_.data(); }
   bool save_image(const std::string& path) const;
   bool dirty() const { return dirty_; }
+  // Persistence: blocks changed by the guest since the last clear_dirty_blocks().
+  const std::vector<u8>& dirty_blocks() const { return dirty_blk_; }
+  bool any_dirty_block() const { return dirty_any_; }
+  void clear_dirty_blocks() { std::fill(dirty_blk_.begin(), dirty_blk_.end(), 0); dirty_any_ = false; }
 
   void set_pc_provider(std::function<u32()> f) { pc_ = std::move(f); }
   // Called when the interrupt register changes (INT line); optional.
@@ -73,7 +79,9 @@ class OneNand : public MmioDevice {
   u16 start_buf_ = 0, cmd_ = 0, sysc1_ = 0x40C0, status_ = 0, int_ = 0x8010, start_blk_ = 0, ecc_status_ = 0;
   std::vector<u8> lock_;            // per block: 0 locked, 1 unlocked, 2 locked tight
   std::vector<u32> multi_erase_;    // blocks queued by 0x95
-  bool dirty_ = false;
+  bool dirty_ = false, dirty_any_ = false;
+  std::vector<u8> dirty_blk_ = std::vector<u8>(kBlocks, 0);
+  void mark_dirty(u32 blk) { dirty_ = dirty_any_ = true; if (blk < kBlocks) dirty_blk_[blk] = 1; }
   u64 ncmds_ = 0;
   std::function<u32()> pc_;
 };

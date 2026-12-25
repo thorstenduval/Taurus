@@ -17,6 +17,7 @@
 #endif
 #include "common/log.h"
 #include "machine/raps2.h"
+#include "machine/state.h"
 namespace taurus { void cbus_dump_stats(); }
 
 namespace {
@@ -32,14 +33,17 @@ void usage() {
   std::fprintf(stderr,
                "usage: taurus [--flash flash.bin] [--sdram-mb N] [--max-insns N] [--log cats] [--trace-pc]\n"
                "              [--flash-save out.bin] [--probe ADDR]... [--break ADDR] [--dump ADDR:LEN]...\n"
-               "  --probe: print r0-r3, sp, lr every time ADDR is reached (debug aid, max 200 hits each)\n"
+               "  --probe: print r0-r3, sp, lr every time ADDR is reached (debug aid, max 200 hits each; TAURUS_PROBEMAX)\n"
                "  --hw-verbose NAME: log every access of stub devices whose name contains NAME (not only the first)\n"
                "  --break: stop when ADDR is reached; --dump: hex dump guest memory when the run stops\n"
                "  --run-seconds N: window mode: quit after N seconds of wall-clock time\n"
                "  --no-throttle: window mode: run as fast as possible instead of real time (299.52 MHz guest clock)\n"
                "  --interp: use the interpreter instead of the JIT (same behaviour, about 6x slower; exact PC history for debugging)\n"
+               "  --state DIR: keep the phone's memory (files, settings, clock) in DIR; window mode uses ./state by default\n"
+               "  --no-state: forget everything on exit; --factory-reset: erase the kept memory first\n"
                "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash; rN = raw matrix position N)\n"
                "      at guest time SEC for HOLD seconds (default 0.3); may be repeated; works with and without a window\n"
+               "  --shot FILE@SEC: save the display (PPM) at guest time SEC; may be repeated. --until SEC: headless: stop at guest time SEC\n"
                "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
                "  --headless: never open a window (default: a window opens when no --max-insns / --lcd-ppm is given)\n"
                "  --window: show the display in an SDL window (if built with SDL2); runs until closed or --max-insns\n"
@@ -48,14 +52,18 @@ void usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::string state_dir;  // phone memory (C: drive, settings, clock); empty = nothing is kept
+  bool no_state = false, factory_reset = false;
   std::string flash, flash_save, logs = "hw,boot";
   unsigned sdram_mb = 64;
   unsigned long long max_insns = 0;
   bool trace_pc = false, window = false, headless = false, no_throttle = false, interp = false;
+  double until_s = 0;      // headless: stop at this guest time
   double run_seconds = 0;  // window mode: close after this much wall-clock time (0 = until closed)
   struct Press { std::string key; double at, hold; };
   std::vector<Press> presses;  // --press NAME@SECONDS[+HOLD]: scripted key presses at guest time
   std::string lcd_ppm;
+  std::vector<std::pair<double, std::string>> shots;  // --shot FILE@SECONDS
   std::vector<std::string> peeks;
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
   unsigned long break_addr = 0;
@@ -77,6 +85,9 @@ int main(int argc, char** argv) {
     else if (a == "--headless") headless = true;
     else if (a == "--no-throttle") no_throttle = true;
     else if (a == "--interp") interp = true;
+    else if (a == "--state") state_dir = need("--state");
+    else if (a == "--no-state") no_state = true;
+    else if (a == "--factory-reset") factory_reset = true;
     else if (a == "--run-seconds") run_seconds = std::strtod(need("--run-seconds"), nullptr);
     else if (a == "--press") {
       std::string v = need("--press");
@@ -85,6 +96,13 @@ int main(int argc, char** argv) {
       if (plus != std::string::npos) p.hold = std::strtod(v.c_str() + plus + 1, nullptr);
       presses.push_back(p);
     }
+    else if (a == "--shot") {
+      std::string v = need("--shot");
+      size_t at = v.rfind('@');
+      if (at == std::string::npos) { std::fprintf(stderr, "--shot needs FILE@SECONDS\n"); return 2; }
+      shots.push_back({std::strtod(v.c_str() + at + 1, nullptr), v.substr(0, at)});
+    }
+    else if (a == "--until") until_s = std::strtod(need("--until"), nullptr);
     else if (a == "--peek") peeks.push_back(need("--peek"));
     else if (a == "--probe") probes.push_back(std::strtoul(need("--probe"), nullptr, 16));
     else if (a == "--break") { break_addr = std::strtoul(need("--break"), nullptr, 16); have_break = true; }
@@ -115,6 +133,9 @@ int main(int argc, char** argv) {
 #ifdef TAURUS_SDL
   if (!headless && max_insns == 0 && lcd_ppm.empty()) window = true;  // plain `taurus` = show the phone
 #endif
+  // The window keeps the phone's memory between runs; headless runs start from a factory-new phone unless --state is given.
+  if (window && state_dir.empty()) state_dir = "state";
+  if (no_state) state_dir.clear();
   taurus::log::enable(logs);
 
   taurus::MachineConfig cfg;
@@ -126,13 +147,20 @@ int main(int argc, char** argv) {
   // The F3 log samples the PC history, which only the interpreter records per instruction.
   if (interp || std::getenv("TAURUS_F3LOG")) m.cpu.set_jit(false);
   m.power_on();
+  std::unique_ptr<taurus::PhoneState> state;
+  if (!state_dir.empty()) {
+    if (factory_reset) taurus::PhoneState::remove_files(state_dir);
+    state = std::make_unique<taurus::PhoneState>(m, state_dir);
+    if (!state->load(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+  }
   for (const std::string& n : hwverbose)
     for (auto& s : m.stubs())
       if (s->name().find(n) != std::string::npos) s->set_verbose(true);
   for (unsigned long p : probes) {
     auto hits = std::make_shared<int>(0);
     m.cpu.add_exec_hook(static_cast<taurus::u32>(p), [hits, &m](taurus::Arm926& c) {
-      if (++*hits <= 200)
+      static const int max_hits = std::getenv("TAURUS_PROBEMAX") ? std::atoi(std::getenv("TAURUS_PROBEMAX")) : 200;
+      if (++*hits <= max_hits)
         std::printf("PROBE pc=%08x r0=%08x r1=%08x r2=%08x r3=%08x sp=%08x lr=%08x [%llu] r4=%08x r5=%08x r6=%08x r7=%08x\n", c.pc(), c.reg(0), c.reg(1),
                     c.reg(2), c.reg(3), c.reg(13), c.reg(14), static_cast<unsigned long long>(c.instr_count()), c.reg(4), c.reg(5), c.reg(6), c.reg(7));
       (void)m;
@@ -192,25 +220,35 @@ int main(int argc, char** argv) {
     script.push_back({p.at + p.hold, k, false});
   }
   std::sort(script.begin(), script.end(), [](const Ev& a, const Ev& b) { return a.t < b.t; });
-  size_t script_pos = 0;
+  std::sort(shots.begin(), shots.end());
+  size_t script_pos = 0, shot_pos = 0;
+  const auto t_boot = std::chrono::steady_clock::now();
   auto guest_seconds = [&m] { return static_cast<double>(m.now()) / static_cast<double>(taurus::Raps2::kCpuHz); };
   auto run_script = [&] {  // apply every scripted key event that is due
     while (script_pos < script.size() && script[script_pos].t <= guest_seconds()) {
       m.keypad.set(script[script_pos].key, script[script_pos].down);
       ++script_pos;
     }
+    for (; shot_pos < shots.size() && shots[shot_pos].first <= guest_seconds(); ++shot_pos) {
+      m.lcd.save_ppm(shots[shot_pos].second);
+      std::printf("SHOT %s guest=%.2f wall=%.1f insns=%llu\n", shots[shot_pos].second.c_str(), guest_seconds(),
+                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t_boot).count(), static_cast<unsigned long long>(m.cpu.instr_count()));
+    }
   };
   // Runs `n` instructions (0 = unlimited) in slices when a key script is active so that presses happen on time.
   auto run_plain = [&](unsigned long long n) {
-    if (script.empty()) return m.run(n);
+    if (script.empty() && shots.empty() && until_s <= 0) return m.run(n);
     unsigned long long done = 0;
     taurus::Raps2::Stop st = taurus::Raps2::Stop::MaxInsns;
     while (!n || done < n) {
       run_script();
+      if (until_s > 0 && guest_seconds() >= until_s) break;
+      m.set_cycle_limit(m.now() + taurus::Raps2::kCpuHz / 100);  // script events are on time even when the guest idles
       unsigned long long sl = 1000000;
       if (n && done + sl > n) sl = n - done;
+      const unsigned long long before = m.cpu.instr_count();
       st = m.run(sl);
-      done += sl;
+      done += m.cpu.instr_count() - before;
       if (st != taurus::Raps2::Stop::MaxInsns) break;
     }
     return st;
@@ -252,7 +290,7 @@ int main(int argc, char** argv) {
     auto wall = [&] { return std::chrono::duration<double>(Clock::now() - t_start).count(); };
     const u64 start_cycles = m.now();
     unsigned long long insns_before = m.cpu.instr_count();
-    double last_present = -1, last_stats = 0;
+    double last_present = -1, last_stats = 0, last_save = 0;
     bool quit = false, stopped_msg = false;
     const u64 kMinHold = taurus::Raps2::kCpuHz / 8;  // 125 ms of guest time
     std::map<int, u64> held_since, pending_release;
@@ -304,11 +342,14 @@ int main(int argc, char** argv) {
       }
       if (w - last_present >= 1.0 / 60 || last_present < 0) {
         SDL_UpdateTexture(tex, nullptr, m.lcd.pixels(), taurus::Lcd::kWidth * 4);
+        const Uint8 light = m.lcd_if.display_on() ? 255 : 50;  // display off (power save, ~20 s after the last key): dim the last picture
+        SDL_SetTextureColorMod(tex, light, light, light);
         SDL_RenderClear(ren);
         SDL_RenderCopy(ren, tex, nullptr, nullptr);
         SDL_RenderPresent(ren);
         last_present = w;
       }
+      if (state && w - last_save >= 2.0) { state->flush(); last_save = w; }
       if (std::getenv("TAURUS_STATS") && w - last_stats >= 2.0) {
         std::fprintf(stderr, "wall %.1fs guest %.2fs insns %llu\n", w, guest_seconds(), static_cast<unsigned long long>(m.cpu.instr_count()));
         last_stats = w;
@@ -333,6 +374,7 @@ int main(int argc, char** argv) {
     if (window) std::fprintf(stderr, "built without SDL2: --window ignored\n");
     why = run_plain(max_insns);
   }
+  if (state) state->flush();
   if (!lcd_ppm.empty() && m.lcd.save_ppm(lcd_ppm)) std::printf("display saved to %s\n", lcd_ppm.c_str());
   if (std::getenv("TAURUS_INTSUM")) {
     std::printf("enabled IRQs:");

@@ -22,9 +22,9 @@ control block at +0x80.
 | +0x48 | R | second bank pending number (read at 0xF05EB524) |
 | +0x60/+0x64 | W | second bank select/config (0xF05EB584) |
 | +0x84 | W | init writes 5 |
-| +0x88 | W | write 1 before touching the controller (lock / disable?) |
-| +0x8C | W | write 1 afterwards (unlock / enable?) |
-| +0x90 | R/W | IRQ entry returns at once if non-zero; written 0 by 0xF0310CA0 and from the IRQ path (0xF07056C4/08) |
+| +0x88 | W | write 1: mask all IRQs, nesting (depth + 1). The scheduler's critical sections depend on it |
+| +0x8C | W | write 1: undo one level (depth - 1) |
+| +0x90 | R/W | the depth; writing 0 unmasks. IRQ entry returns at once if non-zero; written 0 by 0xF0310CA0 and from the IRQ path (0xF07056C4/08) |
 | +0x94/+0x98/+0x9C | W | written by helpers 0xF05EB556/55E/578/596 around controller updates |
 | +0x58 | R | read in ARM code at 0xF08649DC |
 

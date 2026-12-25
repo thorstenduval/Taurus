@@ -5,8 +5,8 @@ ARM926EJ-S core, MMU and the peripherals the firmware needs, and runs the phone'
 small set of high-level patches (HLE) where hardware is not modelled (modem, SIM, DSP, secure services).
 
 **Status: research prototype.** The firmware boots to the Series 40 UI: first-start date/time screen, home screen and main menu
-render correctly (themes, fonts and text included) and the keypad works. Missing or incomplete: sound, modem/SIM/network, DSP,
-a ticking idle clock (being investigated). With the x86-64 JIT it runs in real time on a 2012 laptop; other hosts use the (much slower)
+render correctly (themes, animated wallpaper, fonts and text included), the keypad and clock work, settings and files are kept between
+runs, and the preinstalled Java games start (Bounce Tales is playable). Missing: sound (DSP), radio, modem/SIM/network. With the x86-64 JIT it runs in real time on a 2012 laptop; other hosts use the (much slower)
 interpreter. See [`docs/progress-log.md`](docs/progress-log.md) for the detailed state and next steps.
 
 > **No firmware is included, and none will be.** Nokia's firmware is copyrighted; you must supply your own legally obtained
@@ -31,7 +31,7 @@ The emulator expects these (git-ignored) files, produced from an RM-540 v11.00 p
 python3 tools/mcusw.py extract rm540__11.00.mcusw firmware/rm540_11.00/v0     # flash.bin + partitions
 python3 tools/mcusw.py merge rm540__11.00.ppm_b firmware/rm540_11.00/v0/flash.bin   # language pack (text, fonts, themes)
 python3 tools/cnt_image.py rm540__11.00.image_b_* firmware/rm540_11.00/c_drive.img  # C: drive (FAT16) from the content image
-python3 tools/cdrive_lite.py                                                  # optional: c_drive_lite.img without preinstalled Java suites
+python3 tools/cdrive_lite.py                                                  # optional: c_drive_lite.img without preinstalled Java suites (use with TAURUS_LITEC=1)
 ```
 
 ## Run
@@ -43,7 +43,12 @@ python3 tools/cdrive_lite.py                                                  # 
 ```
 
 Keys: arrows, Enter/Space = OK (centre), Q/F1 and W/F2 = soft keys, E/F3 = call, R/F4/Esc = end, digits, `-` = `*`, `=` = `#`.
-The first start shows the date/time screen; use the keys to set it and choose Save.
+The first start shows the date/time screen; use the keys to set it and choose Save. It also installs the Java applications, which
+takes about half a minute.
+
+The window keeps the phone's memory (C: drive, settings flash, clock) in `./state`; `--state DIR` picks another folder, `--no-state` keeps
+nothing, `--factory-reset` starts over. Headless runs keep nothing unless `--state` is given. About 20 s after the last key the phone
+switches its display off: the window dims and the picture (clock included) stands still until the next key.
 
 Debugging is driven by `TAURUS_*` environment variables (profiler, ISI/OS message logs, Pearl/I2C logs, ...); they are
 documented where they are defined and in the progress log.

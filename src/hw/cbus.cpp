@@ -13,7 +13,9 @@ Pearl::Pearl() {
   regs_[0] = static_cast<u16>((0x10 << 8) | (4 << 4) | 0);
   // reg 34 bit 11: ADA only continues the start-up sequence when it is set (otherwise it prints
   // "BSI out of range -> power off" and halts); reg 22 bit 1 adds start-up reason bit 2 ("power key").
-  regs_[34] = 0x0800;
+  // Bit 15 of the same register is the USB ID pin (1 = open: no OTG cable), bit 2 = VBUS valid. With the ID pin low the USB
+  // server powers the bus, never sees VBUS and reports "Connected device uses too much power" every 0.5 s.
+  regs_[34] = 0x8800;
   regs_[22] = 0x0002;
   set_adc(2, 0x200);   // battery voltage (channel 2); ADA accepts 0x7C..0x2B6
   set_adc(8, 0x300);   // channel 8: ADA skips its charging loop when (value - 0x3C) >= 0x168
@@ -26,6 +28,10 @@ Pearl::Pearl() {
 u16 Pearl::read(u32 reg) {
   u16 v = get(reg);
   if (reg == 1) v |= events_;
+  if (reg == 3 || reg == 4) {
+    const u64 s = rtc_seconds();
+    v = reg == 3 ? static_cast<u16>(((s / 86400) & 0xFF) << 8 | s % 60) : static_cast<u16>((s / 3600 % 24) << 8 | s / 60 % 60);
+  }
   if (reg == 8) v = static_cast<u16>((v & 0xF800) | adc_[(v >> 11) & 31]);  // start bit (10) self-clears: conversion done
   if (log::first_time(0xC0000000ull + reg))
     TLOG(log::Cat::hw, log::Level::Info, "PEARL: read reg %u -> 0x%04x", reg, v);
@@ -45,7 +51,24 @@ void Pearl::raise_int(u32 bit) {
   update_line();
 }
 
+void Pearl::set_rtc_seconds(u64 s) {
+  rtc_base_ = s * hz - (now_fn ? now_fn() : 0);
+  if (on_rtc_set) on_rtc_set();
+}
+
+void Pearl::rtc_minute() {
+  raise_int(3);
+  const u16 al = get(5);
+  const u64 s = rtc_seconds();
+  if (!(al & 0x8000) && ((al >> 8) & 0x1F) == s / 3600 % 24 && (al & 0x3F) == s / 60 % 60) raise_int(5);
+}
+
 void Pearl::write(u32 reg, u16 val) {
+  if (reg == 5 && (val & 0x8000)) {
+    const u32 h = (val >> 8) & 0x1F, m = val & 0x3F;
+    if (h < 24 && m < 60) set_rtc_seconds(rtc_seconds() / 86400 * 86400 + h * 3600 + m * 60);
+  }
+  if (reg == 3) set_rtc_seconds(static_cast<u64>(val >> 8) * 86400 + rtc_seconds() % 86400);
   if (reg == 1) {  // interrupt status: write-1-to-clear; the written value is not a register value (reads return only pending bits)
     events_ &= static_cast<u16>(~val);
     update_line();

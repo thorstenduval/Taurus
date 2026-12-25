@@ -110,7 +110,7 @@ reads; we name and model blocks as the boot log demands.
 - Interrupt controller at phys 0x40000000 (virt 0xFFC00000):
   - `+0x08` read: number of the highest-priority pending enabled source, `0xFFFFFFFF` if none. The dispatcher
     loops `while ((n = [+8]) != -1) handlers[n]()`, n < 0xE5 (229 sources). Reading probably acknowledges.
-  - `+0x90` read: IRQ entry returns immediately if non-zero (probably "IRQ masked/owned by other side").
+  - `+0x90` read: IRQ entry returns immediately if non-zero (the nesting depth of the IRQ mask, see docs/kernel.md).
   - `+0x80` is referenced right next to it (literal pool 0xFFC00080 beside the handler table).
   - Enable/mask/priority registers: unknown, find them in the driver that writes 0xFFC00000+x.
 - Handler table at 0xD9C46398 (kernel RAM).

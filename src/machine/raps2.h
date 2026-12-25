@@ -101,7 +101,11 @@ class Raps2 {
   u32 keypad_matrix_read() const;
   bool matrix_key_down(int pos) const;
   void keypad_changed(Key k, bool down);
+  void schedule_rtc_minute(std::shared_ptr<u64> gen);
   void gpio_irq_update();
+  static constexpr u32 kTePin = 1u << 25;  // GPIO group 0: display tearing-effect line
+  void schedule_vsync();
+  bool vsync_scheduled_ = false;
   int trace_task_ = -1;
   int last_task_ = -1;
   u64 trace_from_ = 0;
