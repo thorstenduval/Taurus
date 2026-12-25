@@ -13,6 +13,7 @@
 #include <iterator>
 
 #include "boot/bootrom.h"
+#include "common/env.h"
 #include "common/log.h"
 #include "boot/hle_patches.h"
 #include "boot/hle_inject.h"
@@ -136,7 +137,7 @@ UnknownDevice* Raps2::stub(const std::string& name) {
 
 void Raps2::dsp_semaphore_written(UnknownDevice* dev, u32 addr, u32 val) {
   if (addr < 0x20038B04 || addr > 0x20038B18 || (addr & 3) || val != 0xFFFFFFFFu) return;
-  if (std::getenv("TAURUS_SEMLOG")) std::printf("SEM write -1 %08x now=%llu pc=%08x\n", addr, (unsigned long long)now(), cpu.pc());
+  if (TAURUS_ENV("TAURUS_SEMLOG")) std::printf("SEM write -1 %08x now=%llu pc=%08x\n", addr, (unsigned long long)now(), cpu.pc());
   dev->preset(addr, 1);  // answered at once (it used to take 40 cycles of spinning per handshake)
 }
 
@@ -155,7 +156,7 @@ void Raps2::timer_set(int t, int64_t value, bool add) {
   int64_t before = timer_enabled_[t] ? timer_value(t) : 0;
   int64_t v = add ? before + value : value;
   v = static_cast<int32_t>(static_cast<u32>(v));  // 32-bit wrap
-  if (std::getenv("TAURUS_TIMERLOG"))
+  if (TAURUS_ENV("TAURUS_TIMERLOG"))
     std::printf("TIMER%d %s %lld -> %lld (before %lld) now=%llu pc=%08x\n", t, add ? "add" : "set", static_cast<long long>(value),
                 static_cast<long long>(v), static_cast<long long>(before), static_cast<unsigned long long>(now()), cpu.pc());
   timer_c0_[t] = v;
@@ -175,7 +176,7 @@ void Raps2::timer_set(int t, int64_t value, bool add) {
   if (fire)
     timer_event_[t] = sched.schedule(delay, [this, t] {
       timer_event_[t] = 0;
-      if (std::getenv("TAURUS_TIMERLOG")) std::printf("TIMER%d FIRE now=%llu\n", t, static_cast<unsigned long long>(now()));
+      if (TAURUS_ENV("TAURUS_TIMERLOG")) std::printf("TIMER%d FIRE now=%llu\n", t, static_cast<unsigned long long>(now()));
       intc.raise(irq[t]);
     });
 }
@@ -199,14 +200,14 @@ void Raps2::dma_start(int ch) {
   u32 count = d->stored(base + 0x2C) + 1;
   if (unit != 1 && unit != 2 && unit != 4) unit = 4;
   bool fixed_dst = dst >= 0x20000000u && dst < 0x30000000u;
-  if (std::getenv("TAURUS_DMALOG"))
+  if (TAURUS_ENV("TAURUS_DMALOG"))
     std::printf("DMA%d start src=%08x dst=%08x unit=%u count=%u (%s) pc=%08x\n", ch, src, dst, unit, count,
                 fixed_dst ? "peripheral" : "memory", cpu.pc());
-  if (std::getenv("TAURUS_DMALOG") && unit == 4) {  // how much of the source is not black
+  if (TAURUS_ENV("TAURUS_DMALOG") && unit == 4) {  // how much of the source is not black
     u32 nz = 0, first = 0;
     for (u32 i = 0; i < count; ++i) { u32 v = bus.read32(src + i * 4); if (v & 0xFFFFFF) { if (!nz) first = v; ++nz; } }
     std::printf("DMA%d source: %u non-zero pixels, first %08x\n", ch, nz, first);
-    if (const char* dp = std::getenv("TAURUS_DMADUMP")) {  // raw source words of every frame push
+    if (const char* dp = TAURUS_ENV("TAURUS_DMADUMP")) {  // raw source words of every frame push
       static int nd = 0;
       std::string fn = std::string(dp) + "_" + std::to_string(++nd) + ".bin";
       if (FILE* f = std::fopen(fn.c_str(), "wb")) {
@@ -287,7 +288,7 @@ void Raps2::build_memory_map() {
     // I2C master (kernel driver 0xF0600AA0.., ISR 0xF06013C2, IRQ 0x75, bus 1 at 0x20030900): +8 status (write clears bits),
     // +0x24 command (bit 0 = go). Every transfer is acknowledged and completes after a short delay (status bit 0 = done,
     // handler 0xF0601B30 calls the client callback with "ok"); read data is not modelled (buffers stay as they are).
-    if (std::getenv("TAURUS_I2CLOG") && addr >= 0x20030900 && addr < 0x20030940) {
+    if (TAURUS_ENV("TAURUS_I2CLOG") && addr >= 0x20030900 && addr < 0x20030940) {
       u8 t = 0xFF;
       read_guest(0xD9C332A6, &t, 1);
       std::printf("I2C t=%.3f task=%02x %08x = %08x pc=%08x\n", static_cast<double>(now()) / static_cast<double>(kCpuHz), t, addr, val, cpu.pc());
@@ -400,10 +401,25 @@ void Raps2::fatal(const std::string& msg) {
 }
 
 bool Raps2::read_guest(u32 va, u8* out, size_t len) {
-  for (size_t i = 0; i < len; ++i) {
+  for (size_t i = 0; i < len;) {
     u32 a = va + static_cast<u32>(i), pa = a;
     if (cpu.mmu_enabled() && !cpu.translate(a, pa, Access::Read, false)) return false;
-    out[i] = bus.read8(pa);
+    const size_t n = std::min<size_t>(len - i, 0x400 - (a & 0x3FF));  // one translation per 1 KB (the smallest page unit)
+    if (const u8* h = bus.host_ptr(pa)) std::memcpy(out + i, h, n);
+    else for (size_t k = 0; k < n; ++k) out[i + k] = bus.read8(pa + static_cast<u32>(k));
+    i += n;
+  }
+  return true;
+}
+
+bool Raps2::write_guest(u32 va, const u8* data, size_t len) {
+  for (size_t i = 0; i < len;) {
+    u32 a = va + static_cast<u32>(i), pa = a;
+    if (cpu.mmu_enabled() && !cpu.translate(a, pa, Access::Write, false)) return false;
+    const size_t n = std::min<size_t>(len - i, 0x400 - (a & 0x3FF));
+    if (u8* h = bus.host_ptr_w(pa)) std::memcpy(h, data + i, n);
+    else for (size_t k = 0; k < n; ++k) bus.write8(pa + static_cast<u32>(k), data[i + k]);
+    i += n;
   }
   return true;
 }
@@ -528,14 +544,9 @@ Raps2::Stop Raps2::run(u64 max_insns) {
       read_guest(0xD9C332A6, &t, 1);
       ++task_hist_[t];
       task_last_pc_[t] = cpu.pc(); task_last_lr_[t] = cpu.reg(14);
-      if (const char* w = std::getenv("TAURUS_TASKPC")) if (t == std::strtoul(w, nullptr, 16)) std::printf("TPC %08x lr=%08x\n", cpu.pc(), cpu.reg(14));
+      if (const char* w = TAURUS_ENV("TAURUS_TASKPC")) if (t == std::strtoul(w, nullptr, 16)) std::printf("TPC %08x lr=%08x\n", cpu.pc(), cpu.reg(14));
     }
-    if (n >= 64 && !trace_pc) {
-      auto h = cpu.pc_history();
-      bool same = true;
-      for (u32 pc : h) same &= pc == h[0];
-      if (same && !cpu.halted()) return Stop::Spin;  // `b .`: the firmware gave up (power off, fatal error)
-    }
+    if (n >= 64 && !trace_pc && cpu.stuck() && !cpu.halted()) return Stop::Spin;  // `b .`: the firmware gave up (power off, fatal error)
     if (n == 0 && cpu.halted()) {
       u64 nt = sched.next_time();
       if (nt == ~0ull && !cycle_limit_) return Stop::Idle;

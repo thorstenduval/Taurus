@@ -1,0 +1,120 @@
+// Properties the JIT must share with the interpreter: exact budgets, coherence with modified code, page remapping, interrupts.
+#include "harness.h"
+
+namespace {
+// add r0,r0,#1 ; add r1,r1,r0 ; subs r2,r2,#1 ; bne loop ; b .
+void put_loop(Sys& s, u32 at) { s.put(at, {0xE2800001, 0xE0811000, 0xE2522001, 0x1AFFFFFB, 0xEAFFFFFE}); }
+}  // namespace
+
+TEST(jit_exact_budget) {
+  for (int budget : {1, 2, 3, 4, 5, 7, 11, 401, 4099}) {
+    Sys a, b;
+    b.cpu.set_jit(false);
+    for (Sys* s : {&a, &b}) { put_loop(*s, CODE); s->cpu.set_reg(2, 100000); s->cpu.set_pc(CODE); }
+    for (int k = 0; k < 20; ++k) {
+      CHECK_EQ(a.cpu.run(budget), budget);
+      CHECK_EQ(b.cpu.run(budget), budget);
+      CHECK_EQ(a.cpu.pc(), b.cpu.pc());
+      for (int r = 0; r < 3; ++r) CHECK_EQ(a.r(r), b.r(r));
+    }
+    CHECK_EQ(a.cpu.instr_count(), b.cpu.instr_count());
+  }
+}
+
+TEST(jit_code_modified_from_outside) {
+  Sys s;
+  put_loop(s, CODE);
+  s.cpu.set_reg(2, 1000000);
+  s.cpu.set_pc(CODE);
+  s.cpu.run(4000);
+  CHECK_EQ(s.r(0), 1000);
+  s.bus.write32(CODE, 0xE2800002);  // add r0,r0,#2 (as DMA or a loader would)
+  s.cpu.run(4000);
+  CHECK_EQ(s.r(0), 3000);
+}
+
+TEST(jit_code_modifies_itself) {
+  Sys s;
+  // loop: add r0,r0,#1 ; str r4,[r5] ; add r0,r0,#1 (r5 points here) ; subs r2,r2,#1 ; bne loop ; b .
+  s.put(CODE, {0xE2800001, 0xE5854000, 0xE2800001, 0xE2522001, 0x1AFFFFFA, 0xEAFFFFFE});
+  s.cpu.set_reg(5, CODE + 8);
+  s.cpu.set_reg(4, 0xE2800001);  // same instruction: rewritten, not changed
+  s.cpu.set_reg(2, 50);
+  s.cpu.set_pc(CODE);
+  s.cpu.run(250);
+  CHECK_EQ(s.r(0), 100);
+  s.cpu.set_reg(4, 0xE2800010);  // add r0,r0,#16: must be seen by the very next instruction
+  s.cpu.set_reg(0, 0);
+  s.cpu.set_reg(2, 10);
+  s.cpu.set_pc(CODE);
+  s.cpu.run(50);
+  CHECK_EQ(s.r(0), 170);
+}
+
+TEST(jit_data_next_to_code) {
+  Sys s;
+  // loop: ldr r3,[r5] ; add r3,r3,#1 ; str r3,[r5] ; subs r2,r2,#1 ; bne loop ; b .
+  s.put(CODE, {0xE5953000, 0xE2833001, 0xE5853000, 0xE2522001, 0x1AFFFFFA, 0xEAFFFFFE});
+  s.cpu.set_reg(5, CODE + 0x800);  // same page, other 64-byte piece
+  s.cpu.set_reg(2, 1000);
+  s.cpu.set_pc(CODE);
+  s.cpu.run(5000);
+  CHECK_EQ(s.bus.read32(CODE + 0x800), 1000);
+}
+
+TEST(jit_remapped_page) {
+  // Small page at VA 0x00100000 is switched between two frames; only a single-entry TLB invalidate tells the CPU.
+  Sys s;
+  const u32 ttb = 0x8000, l2 = 0xC000, va = 0x00100000, f1 = 0x20000, f2 = 0x21000;
+  s.bus.write32(ttb, 0x00000C02);                 // section 0: identity, full access
+  s.bus.write32(ttb + 4, l2 | 1);                 // coarse table
+  s.bus.write32(l2, f1 | 0xFF2);
+  {
+    s.put(f1, {0xE2800001, 0xE12FFF1E});          // add r0,r0,#1 ; bx lr
+    s.put(f2, {0xE2800C01, 0xE12FFF1E});          // add r0,r0,#256 ; bx lr
+  }
+  // loop: blx r6 ; subs r2,r2,#1 ; bne loop ; b .
+  s.put(CODE, {0xE12FFF36, 0xE2522001, 0x1AFFFFFC, 0xEAFFFFFE});
+  s.cpu.cp15_write(0, 2, 0, 0, ttb);
+  s.cpu.cp15_write(0, 3, 0, 0, 3);
+  s.cpu.cp15_write(0, 1, 0, 0, 1);
+  s.cpu.set_reg(6, va);
+  for (int round = 0; round < 4; ++round) {
+    s.bus.write32(l2, (round & 1 ? f2 : f1) | 0xFF2);
+    s.cpu.cp15_write(0, 8, 5, 1, va);
+    s.cpu.set_reg(0, 0);
+    s.cpu.set_reg(2, 50);
+    s.cpu.set_pc(CODE);
+    s.cpu.run(250);
+    CHECK_EQ(s.r(0), round & 1 ? 50u * 256 : 50u);
+  }
+}
+
+namespace {
+struct IrqDev : MmioDevice {
+  Arm926* cpu = nullptr;
+  u64 seen = 0;
+  u32 read(u32, int) override { seen = cpu->instr_count(); return 0; }
+  void write(u32, u32, int) override { cpu->set_irq(true); }
+};
+}  // namespace
+
+TEST(jit_interrupt_from_store) {
+  // A device that raises the line in the middle of a block: the interrupt is taken before the next instruction.
+  Sys s;
+  IrqDev dev;
+  dev.cpu = &s.cpu;
+  s.bus.map_mmio(0x300000, 0x1000, &dev, "dev");
+  s.put(0x18, {0xEAFFFFFE});
+  // add r0,r0,#1 ; subs r2,r2,#1 ; ldreq r3,[r5] ; streq r0,[r5] ; add r0,r0,#1 ; b loop
+  s.put(CODE, {0xE2800001, 0xE2522001, 0x05953000, 0x05850000, 0xE2800001, 0xEAFFFFF9});
+  s.cpu.set_cpsr(MODE_SYS);
+  s.cpu.set_reg(5, 0x300000);
+  s.cpu.set_reg(2, 20);
+  s.cpu.set_pc(CODE);
+  s.cpu.run(1000);
+  CHECK_EQ(s.r(0), 39);
+  CHECK_EQ(dev.seen, 19u * 6 + 3);                // the count includes the load itself
+  CHECK_EQ(s.cpu.reg(14), CODE + 0x10 + 4);
+  CHECK_EQ(s.cpu.spsr() & PSR_Z, PSR_Z);
+}

@@ -6,8 +6,8 @@ small set of high-level patches (HLE) where hardware is not modelled (modem, SIM
 
 **Status: research prototype.** The firmware boots to the Series 40 UI: first-start date/time screen, home screen and main menu
 render correctly (themes, fonts and text included) and the keypad works. Missing or incomplete: sound, modem/SIM/network, DSP,
-a ticking idle clock (being investigated), and speed (about 20 M instructions/s on a 2012 laptop, so the UI is sluggish). See
-[`docs/progress-log.md`](docs/progress-log.md) for the detailed state and next steps.
+a ticking idle clock (being investigated). With the x86-64 JIT it runs in real time on a 2012 laptop; other hosts use the (much slower)
+interpreter. See [`docs/progress-log.md`](docs/progress-log.md) for the detailed state and next steps.
 
 > **No firmware is included, and none will be.** Nokia's firmware is copyrighted; you must supply your own legally obtained
 > copy. This project is not affiliated with or endorsed by Nokia/HMD. "Nokia" and "Series 40" are trademarks of their owners.
@@ -50,7 +50,7 @@ documented where they are defined and in the progress log.
 
 ## Layout
 
-- `src/cpu` ARM926EJ-S interpreter, MMU/TLB, CP15 · `src/mem` bus · `src/hw` OneNAND, interrupt controller, CBUS/Pearl, LCD, keypad
+- `src/cpu` ARM926EJ-S interpreter and x86-64 JIT ([`docs/jit.md`](docs/jit.md)), MMU/TLB, CP15 · `src/mem` bus · `src/hw` OneNAND, interrupt controller, CBUS/Pearl, LCD, keypad
 - `src/machine` the RAPS2 SoC model · `src/boot` boot ROM services and firmware patches · `src/debug` firmware hooks · `src/frontend` CLI/SDL
 - `tools/` firmware container/image tools, disassembly helpers, and read-only probes for a real phone over USB
 - `docs/` reverse-engineering notes (`firmware.md`, `hardware.md`, `kernel.md`, `boot.md`, `cpu.md`) and the progress log

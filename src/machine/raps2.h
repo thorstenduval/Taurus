@@ -68,6 +68,7 @@ class Raps2 {
   bool read_guest(u32 va, u8* out, size_t len);
   u32 read_guest32(u32 va);
   bool write_guest8(u32 va, u8 v);
+  bool write_guest(u32 va, const u8* data, size_t len);
   std::string read_guest_cstr(u32 va, size_t max = 512);
 
   // Firmware log sink: every message the loaders/kernel print through their printf. Default: stdout.

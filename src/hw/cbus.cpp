@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include "common/env.h"
 #include "common/log.h"
 
 namespace taurus {
@@ -80,14 +81,14 @@ void CbusController::write(u32 addr, u32 val, int size) {
       std::printf("PEARLRD t=%.3f pc=%08x reg=%u val=%04x\n", secs_fn ? secs_fn() : 0.0, pc_fn ? pc_fn() : 0, n, v);
     }
     preset(base + 0x20, v);
-    if (std::getenv("TAURUS_CBUSSTAT")) ++g_cbus_stat[(n << 16) | v];
+    if (TAURUS_ENV("TAURUS_CBUSSTAT")) ++g_cbus_stat[(n << 16) | v];
   } else {
     if (plog && n != 8 && plog_n < 20000) {
       ++plog_n;
       std::printf("PEARLWR t=%.3f pc=%08x reg=%u val=%04x\n", secs_fn ? secs_fn() : 0.0, pc_fn ? pc_fn() : 0, n, static_cast<u16>(stored(base + 0x20)));
     }
     pearl_.write(n, static_cast<u16>(stored(base + 0x20)));
-    if (std::getenv("TAURUS_CBUSSTAT")) ++g_cbus_stat[0x80000000u | (n << 16) | static_cast<u16>(stored(base + 0x20))];
+    if (TAURUS_ENV("TAURUS_CBUSSTAT")) ++g_cbus_stat[0x80000000u | (n << 16) | static_cast<u16>(stored(base + 0x20))];
   }
 }
 

@@ -228,6 +228,7 @@ class Jit {
   }
   ~Jit() {
     c.bus_.set_code_watcher(nullptr);
+    clear_jumps();
     for (auto& kv : pages_) c.bus_.unprotect_page(kv.first << 12);
     if (base_) munmap(base_, kCodeSize);
   }
@@ -240,7 +241,8 @@ class Jit {
   void reset();
   void written(u32 pa, u32 len);
   void clear_jumps() {
-    for (u32 i = 0; i < Arm926::kJumpSize; ++i) c.jit_jump_[0][i].key = c.jit_jump_[1][i].key = 2;
+    for (Arm926::JitJump* e : jump_used_) e->key = 2;
+    jump_used_.clear();
     std::memset(jump_pages_, 0, sizeof jump_pages_);
     std::memset(jump_sections_, 0, sizeof jump_sections_);
     jump_domains_ = 0;
@@ -297,13 +299,15 @@ class Jit {
   bool strict_ = false, stats_ = false;
   int max_block_ = kMaxBlock;
   u32 threshold_ = 3;
-  std::unordered_map<u64, Block> blocks_;
+  struct KeyHash { size_t operator()(u64 k) const { return static_cast<size_t>((k * 0x9E3779B97F4A7C15ull) >> 24); } };
+  std::unordered_map<u64, Block, KeyHash> blocks_;
   std::unordered_map<u32, Page> pages_;
   std::unordered_map<u32, u32> inval_count_;
   std::unordered_map<u32, u64> slow_hist_;
   std::vector<u8> heat_;
   u8 jump_pages_[4096] = {}, jump_sections_[4096] = {};
   u32 jump_domains_ = 0;
+  std::vector<Arm926::JitJump*> jump_used_;
   // Current translation
   std::vector<Insn> ins_;
   std::vector<Slow> slows_;
@@ -1177,6 +1181,7 @@ const u8* Jit::lookup() {
         }
     }
   }
+  if (e.key == 2) jump_used_.push_back(&e);
   e.key = key;
   e.code = code;
   const u32 mva = c.to_mva(pc);

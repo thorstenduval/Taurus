@@ -192,3 +192,11 @@ TAURUS_NANDLOG now takes a block range (e.g. 240-300).
   there is no PCM port visible, so real audio goes MCU -> DSP (not emulated) -> codec. Debug: TAURUS_AUDMMIO=1 (audio task MMIO accesses),
   TAURUS_I2CLOG=1, TAURUS_OSMSG=1 (grep to=23), TAURUS_TIMERSTART=1 (OS timer starts), TAURUS_PEARLLOG=1.
 - Next for sound: decode the UI -> audio-server request set (tone/ringtone/file play) and synthesize on the host, or emulate enough of the DSP audio mailbox.
+
+## Session 11 (2026-12-25): JIT
+- x86-64 JIT, on by default (`docs/jit.md`). 1 G instructions: 35 s -> 4.4 s; the window now keeps real time through boot and the first-start UI.
+  Same registers, cycles, display and RAM as the interpreter after 3 G instructions with scripted keys.
+- Interpreter-side cost found on the way: getenv() per LCD pixel and per timer/interrupt access (use `TAURUS_ENV` from `common/env.h`),
+  a page-table walk per byte in read_guest, C: drive sector copies through 512 read_guest32 calls. Fixed.
+- `tools/cpu_diff.py` did not start on Python 3.14 (tools/dis.py shadowed the stdlib module). Fixed.
+- Next: user testing on the real UI (what works, what does not).

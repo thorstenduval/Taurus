@@ -5,6 +5,7 @@
 #include "boot/hle_patches.h"
 #include "boot/xsr_format.h"
 
+#include "common/env.h"
 #include "common/log.h"
 #include "machine/raps2.h"
 
@@ -182,9 +183,9 @@ static void install_cdrive_hle(Raps2& m) {
           p = &img[static_cast<size_t>(sec - kStart) * 512];
         }
         if (wr) {
-          if (sec >= kStart) for (u32 i = 0; i < 512; ++i) img[static_cast<size_t>(sec - kStart) * 512 + i] = static_cast<u8>(m.read_guest32(buf + k * 512 + (i & ~3u)) >> ((i & 3) * 8));
+          if (sec >= kStart) m.read_guest(buf + k * 512, &img[static_cast<size_t>(sec - kStart) * 512], 512);
         } else {
-          for (u32 i = 0; i < 512; ++i) m.write_guest8(buf + k * 512 + i, p[i]);
+          m.write_guest(buf + k * 512, p, 512);
         }
       }
       c.set_reg(0, 0);
@@ -220,7 +221,7 @@ void install_hle_patches(Raps2& m) {
   m.cpu.add_exec_hook(0xF05DAFCC, [&m, fake_modem](Arm926& c) {
     u8 st = 0;
     m.read_guest(0xD9C31DC8u + 0x12, &st, 1);
-    if (st != 2 || std::getenv("TAURUS_NOFAKE")) {  // not waiting for devices: ignore the timeout
+    if (st != 2 || TAURUS_ENV("TAURUS_NOFAKE")) {  // not waiting for devices: ignore the timeout
       c.set_pc(c.reg(14));
       return true;
     }
@@ -246,8 +247,8 @@ void install_hle_patches(Raps2& m) {
     // The ISI router (status 8 = device unreachable) refuses messages for device 0x7C until the modem announces itself;
     // ComMgr (class 0xF07BFE30, phase 0xC012) pings 0x7C and, on failure, defers its start-up phase ack for ever
     // (MTC then never leaves group 1). Pretend the device is routable (messages to it vanish).
-    if (!std::getenv("TAURUS_NOROUTE7C")) m.write_guest8(0xD9C3E9CAu + 0x1F, 1);
-    if (std::getenv("TAURUS_MODEMLOG") && b[1] == 0x7C) {  // debug: everything sent to the (absent) modem
+    if (!TAURUS_ENV("TAURUS_NOROUTE7C")) m.write_guest8(0xD9C3E9CAu + 0x1F, 1);
+    if (TAURUS_ENV("TAURUS_MODEMLOG") && b[1] == 0x7C) {  // debug: everything sent to the (absent) modem
       u8 mm[32] = {};
       m.read_guest(c.reg(0), mm, sizeof mm);
       char t[160];
@@ -257,7 +258,7 @@ void install_hle_patches(Raps2& m) {
       m.fw_log("M7C", t);
     }
     if (b[1] != 0x7C || b[0] != 0 || b[3] == 0xE6 || b[9] == 0xF0) return false;
-    if (!std::getenv("TAURUS_MODEMHLE")) return false;  // experimental, off: the generic answer is not understood
+    if (!TAURUS_ENV("TAURUS_MODEMHLE")) return false;  // experimental, off: the generic answer is not understood
     std::vector<u8> r = {0x00, b[2], 0x7C, b[3], 0, 0, b[7], b[6], b[8], static_cast<u8>(b[9] + 1), 0x00, 0x00};
     boot::isi_inject(m, r, m.now() + 20000);
     return false;
@@ -359,7 +360,7 @@ void install_hle_patches(Raps2& m) {
   // 16-byte blocks) and returns the output length; MCUSW1 asserts when it is below 0x10 (fota_menu.dat, ~251 M insns).
   // HLE ROM answers 0 -> make the service an identity transform: status 1, output = the (already copied) input.
   m.cpu.add_exec_hook(0xF058B5C0, [&m](Arm926& c) {
-    if (std::getenv("TAURUS_SECLOG"))
+    if (TAURUS_ENV("TAURUS_SECLOG"))
       std::printf("SECXFORM i=%llu r6=%u r4=%08x [4]=%08x [8]=%08x r7=%08x lr=%08x\n", static_cast<unsigned long long>(c.instr_count()), c.reg(6), c.reg(4),
                   m.read_guest32(c.reg(4) + 4), m.read_guest32(c.reg(4) + 8), c.reg(7), c.reg(14));
     if (c.reg(6) == 1) return false;

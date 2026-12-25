@@ -12,6 +12,7 @@ Code: `src/common` (types, bits, log), `src/mem/bus.*`, `src/cpu/*`. Library tar
 | `src/cpu/cp15.cpp` | CP15 register read/write |
 | `src/cpu/mmu.cpp` | software TLB, ARMv5 table walk, FCSE, fault reporting, `translate()` |
 | `src/cpu/mem_inline.h` | inline load/store/fetch fast paths (TLB hit + host pointer) |
+| `src/cpu/jit_x64.cpp` | x86-64 JIT, see `docs/jit.md` |
 | `src/mem/bus.*` | physical bus: RAM, ROM, MMIO, 4 KB host-pointer page tables |
 
 ## What is implemented
@@ -47,8 +48,8 @@ Code: `src/common` (types, bits, log), `src/mem/bus.*`, `src/cpu/*`. Library tar
   coarse, fine; large/small/tiny pages, 4 subpage APs), domains (no access / client / manager; reserved = no access),
   AP + S/R bits, alignment faults (checked before translation), FSR/FAR (data) and IFSR (prefetch) with domain
   fields. FAR holds the modified virtual address. Software TLB: 256 entries each for fetch and data, direct mapped,
-  1 KB granularity only where subpage APs / tiny pages require it. Flushed on c1/c2/c3/c8/c13 writes and when the bus
-  map changes. A prefetch abort is raised only when the faulting instruction is actually reached.
+  1 KB granularity only where subpage APs / tiny pages require it. Flushed on c1/c2/c13 and `c8,cN,0` writes and when the
+  bus map changes; `c8,cN,1` and DACR writes drop only the affected entries. A prefetch abort is raised only when the faulting instruction is actually reached.
 - **API** (`src/cpu/arm926.h`): `reset(high_vectors)`, `run(n)` (returns instructions executed), `request_stop()`,
   `set_irq/set_fiq`, `reg/set_reg/pc/set_pc` (bit 0 selects Thumb), `cpsr/set_cpsr/spsr`, `translate(va, pa, Access,
   user)` (no side effects), `add_exec_hook/remove_exec_hook/clear_exec_hooks`, `instr_count()`, `pc_history()` (last 64
@@ -73,7 +74,7 @@ Code: `src/common` (types, bits, log), `src/mem/bus.*`, `src/cpu/*`. Library tar
   applies immediately to the next fetch.
 - CPSR `J`, `E`, GE bits are not modelled (MSR masks them out).
 - Speed: about 15 MIPS on a 2013 Intel i5 1.7 GHz laptop (tight ARM loop with a load and a store, -O3), same with
-  the MMU on. No decode cache yet.
+  the MMU on. The JIT is far faster (`docs/jit.md`).
 - The bus allocates two 8 MB host-pointer tables; creating thousands of Bus objects is slowish (fine for tests).
 
 ## Tests

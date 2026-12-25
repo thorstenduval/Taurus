@@ -70,6 +70,11 @@ class Arm926 {
   u64 instr_count() const { return icount_; }
   // Last 64 executed PCs, oldest first.
   std::array<u32, 64> pc_history() const;
+  // The last 64 instructions all executed at the same address (`b .`).
+  bool stuck() const {
+    for (u32 i = 1; i < 64; ++i) if (ring_[i] != ring_[0]) return false;
+    return true;
+  }
 
   Bus& bus() { return bus_; }
 
@@ -244,7 +249,7 @@ class Arm926 {
   friend class Jit;
   struct JitTlb { u32 tag = 0xFFFFFFFFu, pad = 0; u64 add = 0; };   // tag: VA page address; host = va + add
   struct JitJump { u32 key = 2, pad = 0; const u8* code = nullptr; };  // key: VA | Thumb bit (2 = never a valid key)
-  static constexpr u32 kJumpSize = 4096;
+  static constexpr u32 kJumpSize = 16384;
   void jit_tlb_fill(u32 idx, u32 va, u32 mva);   // mirrors dtlb_[idx]; keeps both in step
   void jit_tlb_drop(u32 idx) { for (int u = 0; u < 2; ++u) jit_rd_[u][idx].tag = jit_wr_[u][idx].tag = 0xFFFFFFFFu; }
   void jit_jumps_changed(u32 mva, bool all);     // translations changed: forget cached jump targets

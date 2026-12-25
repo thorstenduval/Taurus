@@ -37,6 +37,7 @@ void usage() {
                "  --break: stop when ADDR is reached; --dump: hex dump guest memory when the run stops\n"
                "  --run-seconds N: window mode: quit after N seconds of wall-clock time\n"
                "  --no-throttle: window mode: run as fast as possible instead of real time (299.52 MHz guest clock)\n"
+               "  --interp: use the interpreter instead of the JIT (same behaviour, about 6x slower; exact PC history for debugging)\n"
                "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash; rN = raw matrix position N)\n"
                "      at guest time SEC for HOLD seconds (default 0.3); may be repeated; works with and without a window\n"
                "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
@@ -50,7 +51,7 @@ int main(int argc, char** argv) {
   std::string flash, flash_save, logs = "hw,boot";
   unsigned sdram_mb = 64;
   unsigned long long max_insns = 0;
-  bool trace_pc = false, window = false, headless = false, no_throttle = false;
+  bool trace_pc = false, window = false, headless = false, no_throttle = false, interp = false;
   double run_seconds = 0;  // window mode: close after this much wall-clock time (0 = until closed)
   struct Press { std::string key; double at, hold; };
   std::vector<Press> presses;  // --press NAME@SECONDS[+HOLD]: scripted key presses at guest time
@@ -75,6 +76,7 @@ int main(int argc, char** argv) {
     else if (a == "--window") window = true;
     else if (a == "--headless") headless = true;
     else if (a == "--no-throttle") no_throttle = true;
+    else if (a == "--interp") interp = true;
     else if (a == "--run-seconds") run_seconds = std::strtod(need("--run-seconds"), nullptr);
     else if (a == "--press") {
       std::string v = need("--press");
@@ -121,6 +123,8 @@ int main(int argc, char** argv) {
   std::string err;
   if (!m.load_flash(flash, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
   m.trace_pc = trace_pc;
+  // The F3 log samples the PC history, which only the interpreter records per instruction.
+  if (interp || std::getenv("TAURUS_F3LOG")) m.cpu.set_jit(false);
   m.power_on();
   for (const std::string& n : hwverbose)
     for (auto& s : m.stubs())
@@ -336,6 +340,7 @@ int main(int argc, char** argv) {
       if (m.intc.enabled(i)) std::printf(" %02x%s", i, m.intc.pending(i) ? "*" : "");
     std::printf("\n");
   }
+  if (std::getenv("TAURUS_JIT_STATS")) std::fprintf(stderr, "%s\n", m.cpu.jit_stats().c_str());
   if (std::getenv("TAURUS_CBUSSTAT")) taurus::cbus_dump_stats();
   if (std::getenv("TAURUS_TASKS"))
     for (int i = 0; i < 256; ++i)

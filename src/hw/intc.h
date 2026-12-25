@@ -22,14 +22,15 @@ class Intc : public UnknownDevice {
   // Device side: assert source n (edge: stays pending until the CPU acknowledges by reading +0x08).
   void raise(u32 n);
   bool irq_line() const;
-  bool enabled(u32 n) const { return n < kSources && en_[n]; }
-  bool pending(u32 n) const { return n < kSources && pend_[n]; }
+  bool enabled(u32 n) const { return n < kSources && ((en_[n >> 6] >> (n & 63)) & 1); }
+  bool pending(u32 n) const { return n < kSources && ((pend_[n >> 6] >> (n & 63)) & 1); }
 
   std::function<void(bool)> on_irq_line;  // called when the line level changes
 
  private:
   void update();
-  bool en_[kSources] = {}, pend_[kSources] = {};
+  static void set(u64* m, u32 n, bool v) { if (v) m[n >> 6] |= 1ull << (n & 63); else m[n >> 6] &= ~(1ull << (n & 63)); }
+  u64 en_[kSources / 64] = {}, pend_[kSources / 64] = {};  // bit sets
   u32 cfg_[kSources] = {}, sel_ = 0;
   bool line_ = false;
 };

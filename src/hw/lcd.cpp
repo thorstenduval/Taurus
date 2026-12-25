@@ -1,5 +1,7 @@
 #include "hw/lcd.h"
 
+#include "common/env.h"
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -62,7 +64,7 @@ u32 LcdInterface::read(u32 addr, int size) {
 void LcdInterface::write(u32 addr, u32 val, int size) {
   UnknownDevice::write(addr, val, size);
   u32 off = addr & 0xFF;
-  if (!log_ && std::getenv("TAURUS_LCDLOG")) log_ = true;
+  if (!log_ && TAURUS_ENV("TAURUS_LCDLOG")) log_ = true;
   if (off == 0x04) {
     ctrl_ = val;
     if (!(val & 0x80000000u) && (val & (1u << 18))) remaining_ = (val & 0x3FFFF) + 1;
