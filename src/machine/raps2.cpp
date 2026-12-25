@@ -101,10 +101,11 @@ Raps2::Raps2(const MachineConfig& cfg) : cpu(bus), nand(0), config(cfg) {
 // row 6 = E004 E00C E000 E060 (E00D/E00E/E007/E008 auto-repeat fast = the four arrows). Which host key sits where is
 // decided empirically (docs/kernel.md "Keypad"); Raw0+n presses matrix position n directly.
 // Verified on the running UI (user test, session 10): pos0 left soft, pos24 right soft, pos25 centre/select, pos1 = LEFT, pos2 = RIGHT,
-// pos5 = UP, pos6 = DOWN, digits. Call/End (pos 4, 7) are guesses from the scan-code table order (E005, E05F). The phone has no Clear key; pos 3 (E061), 26, 27 are unassigned.
+// pos5 = UP, pos6 = DOWN, digits. Call (pos 4) is a guess from the
+// scan-code table order (E005). End is the power key (Pearl). Pos 27 = music key; pos 3 (E061), 7 (E05F), 26 are unassigned.
 static const struct { Key k; int pos; } kKeyMatrix[] = {
   {Key::SoftLeft, 0}, {Key::Left, 1}, {Key::Right, 2},
-  {Key::Call, 4}, {Key::Up, 5}, {Key::Down, 6}, {Key::End, 7},
+  {Key::Call, 4}, {Key::Up, 5}, {Key::Down, 6},
   {Key::Num1, 8}, {Key::Num2, 9}, {Key::Num3, 10},
   {Key::Num4, 12}, {Key::Num5, 13}, {Key::Num6, 14},
   {Key::Num7, 16}, {Key::Num8, 17}, {Key::Num9, 18},
@@ -136,7 +137,11 @@ void Raps2::gpio_irq_update() {
 }
 
 void Raps2::keypad_changed(Key k, bool down) {
-  if (k == Key::Power) { if (down) pearl.raise_int(0); return; }
+  if (k == Key::Power || k == Key::End) {  // one key on this phone, wired to Pearl: interrupt 0, level in reg 22 bit 0 (polled, 0xF01F0FC8)
+    pearl.set(22, static_cast<u16>((pearl.stored(22) & ~1u) | (down ? 1 : 0)));
+    if (down) pearl.raise_int(0);
+    return;
+  }
   if (!down) return;
   // A press while the columns are driven low pulls the row low: pending edge. (A press during a scan is seen by the scan itself.)
   u32 driven = gpio_dir_ & ~gpio_out_;

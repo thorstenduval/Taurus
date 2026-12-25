@@ -28,6 +28,8 @@ computes all flags; then guest memory is bit-identical too.
   so they survive that.
 - **Modified code**: a RAM page with compiled code is write-protected in the bus. Writes to 64-byte pieces that hold code drop all
   blocks of the page; other writes to it just take the slow path. Covers CPU stores, DMA and the HLE loaders.
+- **Generated code**: the firmware builds its drawing loops at run time (page 0xD95FB000). A page changed more than 200 times is compiled
+  again only after 100 visits since the last change. (It used to be left to the interpreter for good: Bounce Tales ran 5x slower.)
 - **Cold code** is interpreted until a block has been reached 3 times.
 
 TLB maintenance is now precise for both engines: `c8,cN,1` drops one mapping, DACR writes drop only domains whose access changed

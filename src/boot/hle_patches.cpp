@@ -1,6 +1,7 @@
 // HLE patches: places where we replace a firmware function by its result because the hardware it talks to
 // (PEARL over CBUS, PLLs, ...) is not modelled, or because emulating it literally wastes time. Every patch
 // states what the original code computes and why we skip it. Prefer real device models; keep this list short.
+#include "boot/hle_dsp.h"
 #include "boot/hle_inject.h"
 #include "boot/hle_patches.h"
 #include "boot/xsr_format.h"
@@ -339,10 +340,10 @@ void install_hle_patches(Raps2& m) {
     });
   // No-SIM HLE (default on; TAURUS_SIMREADY=0 disables, other n overrides the value): kernel 0xF044FC9A(0) is polled by the UI
   // (object 0x08 of UI_TASK, MCUSW1 0xF33D8FAE) until it returns 1 or 3; it reads the state byte of the SIMSON/security state machine,
-  // which stays in state 4 without a modem. Report 1.
+  // which stays in state 4 without a modem. Report 3: no SIM card (the home screen says "No SIM card inserted"); 1 is "SIM ready".
   {
     const char* e = std::getenv("TAURUS_SIMREADY");
-    u32 v = e ? static_cast<u32>(std::strtoul(e, nullptr, 0)) : 1;
+    u32 v = e ? static_cast<u32>(std::strtoul(e, nullptr, 0)) : 3;
     if (v)
       m.cpu.add_exec_hook(0xF044FC9A, [v](Arm926& c) {
         if (c.reg(0) != 0) return false;
@@ -385,17 +386,7 @@ void install_hle_patches(Raps2& m) {
     c.set_pc(c.reg(14));
     return true;
   });
-  // Java sound (MMAPI): the media server (task 0x39, resource 0x75) answers "open" (0x12) of the Java task (0x13) with 0x13 <status>.
-  // Starting such a player hands the audio to the DSP, which is not emulated, and the MIDlet waits for ever (Bounce Tales, Block'd).
-  // Report the open as failed instead: MMAPI throws a MediaException and the game goes on without sound. TAURUS_JSOUND=1: leave it.
-  if (!std::getenv("TAURUS_JSOUND"))
-    m.cpu.add_exec_hook(0xF0474A9E, [&m](Arm926& c) {
-      if (c.reg(0) != 0x13) return false;
-      u8 b[11] = {}, task = 0;
-      if (!m.read_guest(0xD9C332A6, &task, 1) || task != 0x39 || !m.read_guest(c.reg(1), b, sizeof b)) return false;
-      if (b[3] == 0x75 && b[9] == 0x13 && b[10] == 0) m.write_guest8(c.reg(1) + 10, 1);
-      return false;
-    });
+  install_dsp_audio(m);
   int n = accelerate_delay_loops(m, 0x08001000, 0x08002E00);
   TLOG(log::Cat::boot, log::Level::Info, "HLE: %d delay loops accelerated in ADA", n);
 }

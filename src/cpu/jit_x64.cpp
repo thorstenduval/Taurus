@@ -302,7 +302,9 @@ class Jit {
   struct KeyHash { size_t operator()(u64 k) const { return static_cast<size_t>((k * 0x9E3779B97F4A7C15ull) >> 24); } };
   std::unordered_map<u64, Block, KeyHash> blocks_;
   std::unordered_map<u32, Page> pages_;
-  std::unordered_map<u32, u32> inval_count_;
+  // Pages whose code was overwritten: how often, and how many blocks were reached there since the last time.
+  struct Churn { u32 invals = 0, visits = 0; };
+  std::unordered_map<u32, Churn> churn_;
   std::unordered_map<u32, u64> slow_hist_;
   std::vector<u8> heat_;
   u8 jump_pages_[4096] = {}, jump_sections_[4096] = {};
@@ -1158,8 +1160,9 @@ const u8* Jit::lookup() {
     if (heat + 1u < threshold_) { ++heat; return nullptr; }
     const u8* host = c.bus_.host_ptr(pa & ~0xFFFu);
     if (!host) return nullptr;
-    auto ic = inval_count_.find(pa >> 12);
-    if (ic != inval_count_.end() && ic->second > 200) return nullptr;  // code that keeps changing
+    // Code that keeps changing (the firmware generates its drawing loops at run time): only worth compiling once it has run for a while.
+    auto ch = churn_.find(pa >> 12);
+    if (ch != churn_.end() && ch->second.invals > 200 && ++ch->second.visits < 100) return nullptr;
     thumb_ = t;
     user_ = c.user_;
     gran_mask_ = te->smask ? ~0x3FFu : ~0xFFFu;
@@ -1220,7 +1223,9 @@ void Jit::written(u32 pa, u32 len) {
     for (u64 k : it->second.keys) blocks_.erase(k);
     pages_.erase(it);
     ++n_inval_;
-    ++inval_count_[pa >> 12];
+    Churn& ch = churn_[pa >> 12];
+    ++ch.invals;
+    ch.visits = 0;
     clear_jumps();
   }
   c.bus_.unprotect_page(pa);

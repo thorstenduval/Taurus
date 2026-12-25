@@ -29,6 +29,7 @@ add_library(taurus_core STATIC
   src/boot/xsr_format.cpp
   src/boot/hle_patches.cpp
   src/boot/hle_inject.cpp
+  src/boot/hle_dsp.cpp
   src/machine/state.cpp
   src/machine/raps2.cpp)
 target_include_directories(taurus_core PUBLIC src)

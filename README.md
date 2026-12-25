@@ -6,7 +6,8 @@ small set of high-level patches (HLE) where hardware is not modelled (modem, SIM
 
 **Status: research prototype.** The firmware boots to the Series 40 UI: first-start date/time screen, home screen and main menu
 render correctly (themes, animated wallpaper, fonts and text included), the keypad and clock work, settings and files are kept between
-runs, and the preinstalled Java games start (Bounce Tales is playable). Missing: sound (DSP), radio, modem/SIM/network. With the x86-64 JIT it runs in real time on a 2012 laptop; other hosts use the (much slower)
+runs, and the preinstalled Java games start (Block'd, Bounce Tales and City Bloxx were tried) with
+music and sound effects. Missing: key tones, radio, modem/SIM/network. With the x86-64 JIT it runs in real time on a 2012 laptop; other hosts use the (much slower)
 interpreter. See [`docs/progress-log.md`](docs/progress-log.md) for the detailed state and next steps.
 
 > **No firmware is included, and none will be.** Nokia's firmware is copyrighted; you must supply your own legally obtained
@@ -42,13 +43,15 @@ python3 tools/cdrive_lite.py                                                  # 
 ./build/taurus --help          # all options (scripted key presses, probes, breakpoints, logging)
 ```
 
-Keys: arrows, Enter/Space = OK (centre), Q/F1 and W/F2 = soft keys, E/F3 = call, R/F4/Esc = end, digits, `-` = `*`, `=` = `#`.
+Keys: arrows, Enter/Space = OK (centre), Q/F1 and W/F2 = soft keys, E/F3 = call, R/F4/Esc = end (hold: phone off), digits, `-` = `*`, `=` = `#`.
 The first start shows the date/time screen; use the keys to set it and choose Save. It also installs the Java applications, which
 takes about half a minute.
 
 The window keeps the phone's memory (C: drive, settings flash, clock) in `./state`; `--state DIR` picks another folder, `--no-state` keeps
 nothing, `--factory-reset` starts over. Headless runs keep nothing unless `--state` is given. About 20 s after the last key the phone
 switches its display off: the window dims and the picture (clock included) stands still until the next key.
+
+Sound goes to the default output device; `--wav FILE` records it, also in headless runs.
 
 Debugging is driven by `TAURUS_*` environment variables (profiler, ISI/OS message logs, Pearl/I2C logs, ...); they are
 documented where they are defined and in the progress log.

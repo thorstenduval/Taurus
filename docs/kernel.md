@@ -267,7 +267,7 @@ LCDDUMP lines now print task id and PC of the frame completion.
   status byte [2] must be 5 ("no code needed", code 0x16 = no SIM) for the object to move on (state 9); anything else (we got 7) parks it
   in state 0xB waiting for a 0x0810 indication that only a modem would send. The server's state byte ctx+0x81 (ctx 0xD9C30F74) is
   initialised to 2 at 0xF05853E8 and nothing updates it without the SIM server. HLE (default on, hle_patches.cpp): an exec hook at 0xF05853E8
-  writes 0 (TAURUS_SECSTATE=n overrides). Together with the SIMSON gate (0xF044FC9A, now default 1; TAURUS_SIMREADY=0 disables) the 12-object
+  writes 0 (TAURUS_SECSTATE=n overrides). Together with the SIMSON gate (0xF044FC9A, now default 3 = no SIM; TAURUS_SIMREADY=0 disables) the 12-object
   start-up batch completes and the S40 UI runs (Java suite files, settings, menus, events_serv.db, cds.db are opened from C:).
 - Panic fix: kernel secure-storage transform 0xF058B53E (ROM service 0x12, device-key crypto on 16-byte blocks) returned 0, which MCUSW1
   asserts on (fota_menu.dat) and later fed garbage into SHA-1 (data abort, hw_reset 34). HLE at 0xF058B5C0: status 1, output = padded
@@ -277,3 +277,23 @@ LCDDUMP lines now print task id and PC of the frame completion.
   time. Guest needs ~5 cycles/insn; the window run lags real time during this busy phase (guest 18 s at 30 s wall); the UI shows after ~35 s wall.
 - New debug vars: TAURUS_UIEVLOG=handler_va (events + state byte), TAURUS_SENDLOG (ISA send 0xF3400D5C), TAURUS_PHASELOG, TAURUS_SECLOG.
 - Note: `--lcd-ppm` without `--headless`/`--max-insns` runs headless unbounded (window=false); use --headless --max-insns with it.
+
+## Audio: MCU mixer and DSP messages
+
+The audio server (task 0x23, mixer 0xF0144800..0xF014D000) writes PCM into a ring buffer in shared memory and tells the DSP with ISI messages to
+device 0x0C, resource 0xF3, object 0x06 (sent through 0xF03AC42A). Body: stream, message id, big-endian fields; the answer's id is id + 1.
+
+| id | meaning | answer |
+|----|---------|--------|
+| 30 | init | 31: +4 four buffer offsets, +0x14 their sizes, +0x24 / +0x28 offset / size of a fifth. The mixer never runs before this |
+| 32 | open (+4 = 2) / close (0) a buffer | 33: +4 status, 1 = error |
+| 34 | data written: +2 buffer, +4 write position, +8 blocks | 35: +2 buffer, +4 read position, once the blocks are played |
+| 36 | wants microphone data | 37: +2 buffer, +4 write position |
+| 3B / 3D | connect / disconnect | 3C / 3E: +2 echoed, +4 status |
+| 3F, 51 | stream parameters, effects | 40, 52: status |
+
+- Playback block: 0x780 bytes = 240 samples left, then 240 right, 24 bit in 32-bit words, 48 kHz (5 ms); the ring holds 16.
+- Shared memory base at [0xD9C3E464 + 0x30], valid offsets 0x140000..0x1C0000. Copies: 0xF05DFA58 (to DSP), 0xF05DFA60 (from DSP).
+- Mixer flags: [[0xD964D0E4] + 4], bit 0x10 = waiting for a 35. With one stream on the loudspeaker (0xF02DCCAE) a 35 also puts the mixer to
+  sleep until message 6A of resource 0x0B arrives (0xF013FD06 -> 0xF0144BEC).
+- If a stream step is not answered within 2 s the music server resets the phone (0xF01D2F10).

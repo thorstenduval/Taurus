@@ -33,6 +33,22 @@ TEST(jit_code_modified_from_outside) {
   CHECK_EQ(s.r(0), 3000);
 }
 
+TEST(jit_code_modified_often) {
+  // Past 200 changes a page is only compiled again after 100 visits: both sides of that limit, and the switch in mid-run.
+  Sys s;
+  put_loop(s, CODE);
+  s.cpu.set_reg(2, 1000000);
+  s.cpu.set_pc(CODE);
+  u32 want = 0;
+  for (u32 round = 0; round < 700; ++round) {
+    const u32 step = round % 7 + 1, loops = round % 3 ? 300 : 20;
+    s.bus.write32(CODE, 0xE2800000 | step);
+    s.cpu.run(static_cast<int>(4 * loops));
+    want += step * loops;
+    CHECK_EQ(s.r(0), want);
+  }
+}
+
 TEST(jit_code_modifies_itself) {
   Sys s;
   // loop: add r0,r0,#1 ; str r4,[r5] ; add r0,r0,#1 (r5 points here) ; subs r2,r2,#1 ; bne loop ; b .

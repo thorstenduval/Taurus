@@ -15,6 +15,7 @@
 #ifdef TAURUS_SDL
 #include <SDL.h>
 #endif
+#include "boot/hle_dsp.h"
 #include "common/log.h"
 #include "machine/raps2.h"
 #include "machine/state.h"
@@ -44,6 +45,7 @@ void usage() {
                "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash; rN = raw matrix position N)\n"
                "      at guest time SEC for HOLD seconds (default 0.3); may be repeated; works with and without a window\n"
                "  --shot FILE@SEC: save the display (PPM) at guest time SEC; may be repeated. --until SEC: headless: stop at guest time SEC\n"
+               "  --wav FILE: record everything the phone plays (48 kHz stereo, pauses between sounds left out)\n"
                "  --lcd-ppm FILE: write the display framebuffer to FILE (PPM) when the run stops\n"
                "  --headless: never open a window (default: a window opens when no --max-insns / --lcd-ppm is given)\n"
                "  --window: show the display in an SDL window (if built with SDL2); runs until closed or --max-insns\n"
@@ -62,7 +64,7 @@ int main(int argc, char** argv) {
   double run_seconds = 0;  // window mode: close after this much wall-clock time (0 = until closed)
   struct Press { std::string key; double at, hold; };
   std::vector<Press> presses;  // --press NAME@SECONDS[+HOLD]: scripted key presses at guest time
-  std::string lcd_ppm;
+  std::string lcd_ppm, wav;
   std::vector<std::pair<double, std::string>> shots;  // --shot FILE@SECONDS
   std::vector<std::string> peeks;
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
@@ -85,6 +87,7 @@ int main(int argc, char** argv) {
     else if (a == "--headless") headless = true;
     else if (a == "--no-throttle") no_throttle = true;
     else if (a == "--interp") interp = true;
+    else if (a == "--wav") wav = need("--wav");
     else if (a == "--state") state_dir = need("--state");
     else if (a == "--no-state") no_state = true;
     else if (a == "--factory-reset") factory_reset = true;
@@ -147,6 +150,25 @@ int main(int argc, char** argv) {
   // The F3 log samples the PC history, which only the interpreter records per instruction.
   if (interp || std::getenv("TAURUS_F3LOG")) m.cpu.set_jit(false);
   m.power_on();
+  // --wav FILE: record what the phone plays (48 kHz stereo; silence between sounds is left out).
+  std::shared_ptr<std::FILE> wav_file;
+  if (!wav.empty()) {
+    wav_file.reset(std::fopen(wav.c_str(), "wb"), [](std::FILE* f) {
+      if (!f) return;
+      const unsigned long total = static_cast<unsigned long>(std::ftell(f)), rate = taurus::boot::kAudioRate;
+      auto le = [f](unsigned long v, int n) { for (int i = 0; i < n; ++i) std::fputc(static_cast<int>(v >> (8 * i) & 0xFF), f); };
+      std::rewind(f);
+      std::fputs("RIFF", f); le(total - 8, 4); std::fputs("WAVEfmt ", f); le(16, 4); le(1, 2); le(2, 2); le(rate, 4); le(rate * 4, 4); le(4, 2); le(16, 2);
+      std::fputs("data", f); le(total - 44, 4);
+      std::fclose(f);
+    });
+    if (!wav_file) { std::fprintf(stderr, "cannot write %s\n", wav.c_str()); return 1; }
+    for (int i = 0; i < 44; ++i) std::fputc(0, wav_file.get());
+  }
+  auto record = [wav_file](const std::vector<taurus::s16>& pcm) {
+    if (wav_file) std::fwrite(pcm.data(), sizeof pcm[0], pcm.size(), wav_file.get());
+  };
+  taurus::boot::set_audio_sink(record);
   std::unique_ptr<taurus::PhoneState> state;
   if (!state_dir.empty()) {
     if (factory_reset) taurus::PhoneState::remove_files(state_dir);
@@ -255,7 +277,7 @@ int main(int argc, char** argv) {
   };
 #ifdef TAURUS_SDL
   if (window) {
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0 && SDL_Init(SDL_INIT_VIDEO) != 0) { std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     const int scale = 2;
     SDL_Window* win = SDL_CreateWindow("Taurus - Nokia X3-00", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        taurus::Lcd::kWidth * scale, taurus::Lcd::kHeight * scale, 0);
@@ -285,6 +307,27 @@ int main(int argc, char** argv) {
       if (sc >= SDL_SCANCODE_KP_1 && sc <= SDL_SCANCODE_KP_9) { *k = static_cast<taurus::Key>(static_cast<int>(taurus::Key::Num1) + (sc - SDL_SCANCODE_KP_1)); return true; }
       return false;
     };
+    SDL_AudioSpec want = {}, got = {};
+    want.freq = taurus::boot::kAudioRate;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 1024;
+    const SDL_AudioDeviceID audio = SDL_WasInit(SDL_INIT_AUDIO) ? SDL_OpenAudioDevice(nullptr, 0, &want, &got, 0) : 0;
+    if (audio) {
+      SDL_PauseAudioDevice(audio, 0);
+      taurus::boot::set_audio_sink([audio, record](const std::vector<taurus::s16>& pcm) {
+        record(pcm);
+        const Uint32 queued = SDL_GetQueuedAudioSize(audio), ms = taurus::boot::kAudioRate * 4 / 1000;
+        if (queued > 400 * ms) return;  // the host plays slower than the guest produces: drop instead of lagging behind
+        if (queued == 0) {  // a sound starts: 40 ms of silence as a cushion against timing jitter
+          const std::vector<taurus::s16> quiet(40 * ms / 2);
+          SDL_QueueAudio(audio, quiet.data(), static_cast<Uint32>(quiet.size() * 2));
+        }
+        SDL_QueueAudio(audio, pcm.data(), static_cast<Uint32>(pcm.size() * 2));
+      });
+    } else {
+      std::fprintf(stderr, "no sound: %s\n", SDL_GetError());
+    }
     using Clock = std::chrono::steady_clock;
     const Clock::time_point t_start = Clock::now();
     auto wall = [&] { return std::chrono::duration<double>(Clock::now() - t_start).count(); };
@@ -367,6 +410,8 @@ int main(int argc, char** argv) {
       }
     }
     if (why == taurus::Raps2::Stop::MaxInsns || quit) why = taurus::Raps2::Stop::MaxInsns;
+    taurus::boot::set_audio_sink(record);
+    if (audio) SDL_CloseAudioDevice(audio);
     SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
   } else
 #endif

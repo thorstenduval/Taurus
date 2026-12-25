@@ -220,8 +220,29 @@ HLE:
 New: full C: image by default (`TAURUS_LITEC=1` = lite), saved state (`src/machine/state.cpp`), window dims on display off, `--shot`, `--until`,
 `TAURUS_JTHROW` (Java exceptions with backtrace), `TAURUS_JSLEEP`, `TAURUS_PROBEMAX`.
 Checked: ctest 6/6; JIT = interpreter after 1.5 G instructions (registers, cycles, picture); clock on screen; second start without date screen.
-Open:
+Open at the end of session 12 (sound, Block'd: see session 13):
 - Sound: the media server (0x39) sends request 0x80 to the audio server (0x23), which looks up buffers in the DSP's shared-memory table
   (0xF05E0508, base pointer at 0xD9C3E47C) and waits for the DSP. Needs DSP emulation or a host synthesizer at that level.
 - Radio: "Radio off" right after start; the FM tuner on I2C (reads are not modelled) is the likely reason, not traced.
 - No "start without SIM?" question; Block'd: OutOfMemoryError after Play (not examined).
+
+## Session 13 (2026-12-25): sound
+- The firmware decodes (MIDI, samples) and mixes everything on the MCU. The DSP only plays PCM from a ring buffer in shared memory, so a small
+  stand-in for it is enough: `src/boot/hle_dsp.cpp`, protocol in docs/kernel.md. It replaces the "open player fails" patch
+  (`TAURUS_JSOUND` is gone).
+- Block'd's OutOfMemoryError after Play came from that patch. The game now starts, with music.
+- Injected ISI messages (`src/boot/hle_inject.cpp`) used to be delivered only when a task asked for a message, up to 0.3 s late. They now go
+  out at their due time in whatever task is running, or at 0xF05EF4AA in the idle task (IRQs are on there for a few instructions only; the
+  unused GPIO interrupt 0xC4 gets it out of its wait). Lessons: two deliveries can overtake each other (use `then`); the "played" answer (35)
+  has to arrive before a stream's close is confirmed, or the next stream stalls and the firmware resets the phone after 2 s
+  ("EAP not responding").
+- 0xF044FC9A now reports 3 (no SIM) instead of 1 (SIM ready): the home screen says "No SIM card inserted".
+- End key = power key, on Pearl: interrupt 0 plus the level in register 22 bit 0. End goes to the home screen, asks "Close application?" in a
+  game, and a long press switches the phone off. The old matrix position (7) was a wrong guess; position 27 is the music key.
+- JIT: run-time generated code is compiled again (docs/jit.md). Bounce Tales with music, 99 s of phone time: 88 s -> 17 s on the i5-3317U.
+  Beware: `TAURUS_JTHROW=1` hooks the Java VM's hottest page and makes games about 4x slower; do not measure speed with it.
+- New: `--wav FILE`, `TAURUS_DSPLOG=1` (DSP messages), `TAURUS_OSMSG=N` (N bytes per message).
+Open:
+- Key tones: message `.. e1 20 13 ..` makes the DSP generate a tone itself; the parameters are not decoded, nothing is played.
+- No "start without SIM?" question at power-on. TAURUS_SECSTATE 1..8 (with SIMREADY 1 or 3) all stop at a white screen.
+- Radio: "Radio off" right after start; the FM tuner on I2C (reads are not modelled) is the likely reason, not traced.

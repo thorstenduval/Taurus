@@ -15,6 +15,7 @@ namespace taurus {
 
 class Intc : public UnknownDevice {
  public:
+  u32 mask_depth() const { return mask_depth_; }  // > 0: the kernel is in a critical section
   static constexpr u32 kBase = 0x40000000, kSources = 256;
   Intc() : UnknownDevice("intc-40000000") {}
 

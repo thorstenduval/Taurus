@@ -77,6 +77,29 @@ void install_fw_hooks(Raps2& m) {
       emit(m, "S", format_pending_printf(m));
       return false;
     });
+  // TAURUS_DSPLOG=1: MCU -> DSP messages (0xF05DFA82(msg)) and the audio mixer's shared-memory copies (0xF05DFA58 write(offset, src, len),
+  // 0xF05DFA60 read(offset, dst, len)).
+  if (std::getenv("TAURUS_DSPLOG")) {
+    m.cpu.add_exec_hook(0xF05DFA82, [&m](Arm926& c) {
+      u8 b[96] = {};
+      m.read_guest(c.reg(0), b, 6);
+      const int nb = std::min<int>(sizeof b, 6 + (b[4] << 8 | b[5]) > 96 ? 6 + (b[5] << 8 | b[4]) : 6 + (b[4] << 8 | b[5]));
+      m.read_guest(c.reg(0), b, static_cast<size_t>(nb));
+      u8 task = 0xFF;
+      m.read_guest(0xD9C332A6, &task, 1);
+      std::printf("DSPMSG t=%.4f i=%llu task=%02x lr=%08x:", static_cast<double>(m.now()) / 299520000.0,
+                  static_cast<unsigned long long>(c.instr_count()), task, c.reg(14));
+      for (int i = 0; i < nb; ++i) std::printf(" %02x", b[i]);
+      std::printf("\n");
+      return false;
+    });
+    for (u32 pc : {0xF05DFA60u, 0xF05DFA58u})
+      m.cpu.add_exec_hook(pc, [&m, pc](Arm926& c) {
+        std::printf("DSPMEM t=%.4f %s off=%08x mcu=%08x len=%x lr=%08x\n", static_cast<double>(m.now()) / 299520000.0,
+                    pc == 0xF05DFA58 ? "write" : "read", c.reg(0), c.reg(1), c.reg(2), c.reg(14));
+        return false;
+      });
+  }
   // ISI/PhoNet message router 0xF05E224C(msg): optional (TAURUS_ISI=1) dump of the header and the first payload bytes.
   if (std::getenv("TAURUS_ISI"))
     m.cpu.add_exec_hook(0xF05E224C, [&m](Arm926& c) {
@@ -96,16 +119,20 @@ void install_fw_hooks(Raps2& m) {
   if (std::getenv("TAURUS_OSMSG"))
     for (u32 fn : {0xF0474A9Eu, 0xF0475012u})
       m.cpu.add_exec_hook(fn, [&m](Arm926& c) {
-        u8 b[16] = {};
-        m.read_guest(c.reg(1), b, sizeof b);
+        u8 b[160] = {};
+        m.read_guest(c.reg(1), b, 16);
+        // TAURUS_OSMSG=N (N > 1): up to N bytes, by the length field at +4 (counted from +6)
+        static const int maxb = std::min(160, std::max(16, std::atoi(std::getenv("TAURUS_OSMSG"))));
+        const int nb = std::max(16, std::min(maxb, 6 + (b[4] | b[5] << 8)));
+        if (nb > 16) m.read_guest(c.reg(1), b, static_cast<size_t>(nb));
         u8 task = 0xFF;
         m.read_guest(0xD9C332A6, &task, 1);
-        char s[200];
+        char s[800];
         int n = std::snprintf(s, sizeof s, "t=%llu i=%llu to=%02x from=%02x lr=%08x msg=", static_cast<unsigned long long>(m.now()), static_cast<unsigned long long>(c.instr_count()),
                               c.reg(0), task, c.reg(14));
-        for (int i = 0; i < 16; ++i) n += std::snprintf(s + n, sizeof s - n, " %02x", b[i]);
+        for (int i = 0; i < nb; ++i) n += std::snprintf(s + n, sizeof s - n, " %02x", b[i]);
         if (std::getenv("TAURUS_OSBT"))  // plausible return addresses on the stack (thumb, odd, code ranges)
-          for (u32 o = 0; o < 0x100 && n < 190; o += 4) {
+          for (u32 o = 0; o < 0x100 && n < 780; o += 4) {
             u32 w = m.read_guest32(c.reg(13) + o);
             if ((w & 1) && ((w >= 0xF0100000u && w < 0xF0900000u) || (w >= 0xF3000000u && w < 0xF3F00000u)))
               n += std::snprintf(s + n, sizeof s - n, " [+%x]%08x", o, w);
