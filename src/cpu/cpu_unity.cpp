@@ -5,3 +5,4 @@
 #include "cpu/thumb_exec.cpp"
 #include "cpu/cp15.cpp"
 #include "cpu/mmu.cpp"
+#include "cpu/jit_x64.cpp"

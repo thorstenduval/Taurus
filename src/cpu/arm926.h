@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -83,6 +85,14 @@ class Arm926 {
   u32 vector_base() const { return vec_base_; }
   bool mmu_enabled() const { return mmu_on_; }
   void flush_tlb();
+  void flush_tlb_mva(u32 mva);     // drop the entries translating this modified virtual address
+  void write_dacr(u32 v);          // drops only entries of domains whose access changed
+
+  // JIT (x86-64 hosts, src/cpu/jit_x64.cpp). Off: pure interpreter. Both execute identically, instruction count included.
+  static bool jit_available();
+  void set_jit(bool on);
+  bool jit_enabled() const { return jit_ != nullptr; }
+  std::string jit_stats() const;
 
   // Direct CP15 access (as the MRC/MCR instruction would do, without the privilege check).
   u32 cp15_read(u32 opc1, u32 crn, u32 crm, u32 opc2);
@@ -102,7 +112,8 @@ class Arm926 {
     u8 perm = 0;             // 1 priv R, 2 priv W, 4 user R, 8 user W
     u8 smask = 0;            // 0: whole 4 KB page; 3: only the 1 KB subpage `sub`
     u8 sub = 0;
-    u8 fsr_perm = 0;         // FSR value if the permission check fails
+    u8 fsr_perm = 0;         // FSR value if the permission check fails (domain in bits 7:4)
+    u8 size = 12;            // log2 of the size of the guest mapping this entry was filled from
   };
   struct Walk {
     bool ok = false;
@@ -118,6 +129,9 @@ class Arm926 {
 
   // Execution
   void step();
+  template <bool kOneBlock> void run_interp(u64 limit);
+  void run_jit(u64 limit);
+  void take_interrupt();
   void enter_exception(Exc e, u32 lr);
   void exec_arm(u32 insn);
   void exec_arm_nv(u32 insn);
@@ -225,6 +239,25 @@ class Arm926 {
   u32 fetch_vpn_ = 0xFFFFFFFFu;
   const u8* fetch_host_ = nullptr;
   bool fetch_user_ = false;
+
+  // JIT. The generated code addresses these members relative to `this`.
+  friend class Jit;
+  struct JitTlb { u32 tag = 0xFFFFFFFFu, pad = 0; u64 add = 0; };   // tag: VA page address; host = va + add
+  struct JitJump { u32 key = 2, pad = 0; const u8* code = nullptr; };  // key: VA | Thumb bit (2 = never a valid key)
+  static constexpr u32 kJumpSize = 4096;
+  void jit_tlb_fill(u32 idx, u32 va, u32 mva);   // mirrors dtlb_[idx]; keeps both in step
+  void jit_tlb_drop(u32 idx) { for (int u = 0; u < 2; ++u) jit_rd_[u][idx].tag = jit_wr_[u][idx].tag = 0xFFFFFFFFu; }
+  void jit_jumps_changed(u32 mva, bool all);     // translations changed: forget cached jump targets
+  void jit_reset();                              // drop all generated code
+  void jit_domains_changed(u32 dacr_diff);
+  u32 jit_flags_ = 0, jit_pc_ = 0, jit_site_ = 0;
+  s32 jit_left_ = 0;
+  u64 jit_limit_ = 0;
+  bool jit_exit_ = false;                        // generated code must return to the dispatcher after this instruction
+  JitTlb jit_rd_[2][kTlbSize], jit_wr_[2][kTlbSize];   // [user][index]
+  JitJump jit_jump_[2][kJumpSize];                     // [user][(va >> 1) & (kJumpSize - 1)]
+  struct JitDeleter { void operator()(class Jit* j) const; };
+  std::unique_ptr<class Jit, JitDeleter> jit_;
 };
 
 }  // namespace taurus

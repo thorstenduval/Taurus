@@ -58,13 +58,16 @@ void Arm926::cp15_write(u32 opc1, u32 crn, u32 crm, u32 opc2, u32 val) {
       }
       break;
     case 2: ttbr_ = val; flush_tlb(); break;
-    case 3: dacr_ = val; flush_tlb(); break;
+    case 3: write_dacr(val); break;
     case 5: (opc2 == 1 ? ifsr_ : dfsr_) = val; break;
     case 6: far_ = val; break;
     case 7:
       if (crm == 0 && opc2 == 4) halted_ = true;  // wait for interrupt
       break;                                       // all other cache/write buffer ops: no-ops
-    case 8: flush_tlb(); break;
+    case 8:
+      if (opc2 == 1) flush_tlb_mva(val);  // single entry (the ARM926 TLB is unified: c5/c6/c7 all drop it)
+      else flush_tlb();
+      break;
     case 9: c9_[c9_key(opc1, crm, opc2)] = val; break;
     case 10: c10_[c9_key(opc1, crm, opc2)] = val; break;
     case 13:

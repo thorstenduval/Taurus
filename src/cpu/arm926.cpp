@@ -1,6 +1,7 @@
 // Core state: registers, banking, exceptions, run loop, hooks.
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include "cpu/mem_inline.h"
 
 #include <algorithm>
@@ -12,9 +13,11 @@ namespace taurus {
 Arm926::Arm926(Bus& bus) : bus_(bus), hook_bloom_(1u << 14, 0) {
   bus_.set_pc_provider([this] { return pc_; });
   reset(false);
+  const char* e = std::getenv("TAURUS_JIT");
+  set_jit(!e || std::strcmp(e, "0") != 0);
 }
 
-Arm926::~Arm926() { bus_.set_pc_provider(nullptr); }
+Arm926::~Arm926() { set_jit(false); bus_.set_pc_provider(nullptr); }
 
 int Arm926::bank_of(u32 mode) {
   switch (mode & 31) {
@@ -207,43 +210,43 @@ void Arm926::step() {
 
 #define TAURUS_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+inline void Arm926::take_interrupt() {
+  halted_ = false;
+  if (fiq_ && !(cpsr_ & PSR_F)) {
+    enter_exception(Exc::Fiq, pc_ + 4);
+    pc_ = npc_;
+  } else if (irq_ && !(cpsr_ & PSR_I)) {
+    enter_exception(Exc::Irq, pc_ + 4);
+    pc_ = npc_;
+  }
+}
+
 // Hot loop. The try block encloses the whole inner loop (zero cost until something throws), so the per-instruction path has no
 // exception bookkeeping and the instruction counter doubles as the loop counter and the PC-history index.
-int Arm926::run(int max_instructions) {
-  if (bus_.generation() != bus_gen_) {
-    bus_gen_ = bus_.generation();
-    flush_tlb();
-  }
-  const u64 start = icount_;
-  const u64 limit = start + static_cast<u64>(max_instructions);
+// kOneBlock: return after the first control transfer (the JIT dispatcher uses this to execute cold code).
+template <bool kOneBlock>
+void Arm926::run_interp(u64 limit) {
   bool th = false;
   while (icount_ < limit && !stop_req_) {
     try {
       while (icount_ < limit) {
-        if (TAURUS_UNLIKELY(irq_ | fiq_)) {
-          halted_ = false;
-          if (fiq_ && !(cpsr_ & PSR_F)) {
-            enter_exception(Exc::Fiq, pc_ + 4);
-            pc_ = npc_;
-          } else if (irq_ && !(cpsr_ & PSR_I)) {
-            enter_exception(Exc::Irq, pc_ + 4);
-            pc_ = npc_;
-          }
-        }
-        if (TAURUS_UNLIKELY(halted_ | stop_req_)) goto done;
+        if (TAURUS_UNLIKELY(irq_ | fiq_)) take_interrupt();
+        if (TAURUS_UNLIKELY(halted_ | stop_req_)) return;
         const u32 pc = pc_;
         if (TAURUS_UNLIKELY(has_hooks_) && hook_bloom_[(pc >> 1) & 0x3FFF]) {
           auto it = hooks_.find(pc);
           if (it != hooks_.end() && it->second(*this)) {
             ring_[icount_ & 63] = pc_;
             ++icount_;
+            if (kOneBlock) return;
             continue;
           }
         }
         ring_[icount_ & 63] = pc;
         ++icount_;
         th = cpsr_ & PSR_T;
-        npc_ = pc + (th ? 2 : 4);
+        const u32 next = pc + (th ? 2 : 4);
+        npc_ = next;
         if (th) {
           u32 insn = TAURUS_UNLIKELY(pipe_skew_) ? fetch_skewed(pc, true) : fetch16(pc);
           r_[15] = pc + 4;
@@ -254,6 +257,7 @@ int Arm926::run(int max_instructions) {
           exec_arm(insn);
         }
         pc_ = npc_;
+        if (kOneBlock && npc_ != next) return;
       }
     } catch (const DataAbortEx&) {
       enter_exception(Exc::DataAbort, pc_ + 8);
@@ -265,8 +269,20 @@ int Arm926::run(int max_instructions) {
       enter_exception(Exc::Undef, pc_ + (th ? 2 : 4));
       pc_ = npc_;
     }
+    if (kOneBlock) return;
   }
-done:
+}
+
+int Arm926::run(int max_instructions) {
+  if (bus_.generation() != bus_gen_) {
+    bus_gen_ = bus_.generation();
+    if (jit_) jit_reset();
+    flush_tlb();
+  }
+  const u64 start = icount_;
+  const u64 limit = start + static_cast<u64>(max_instructions);
+  if (jit_) run_jit(limit);
+  else run_interp<false>(limit);
   stop_req_ = false;
   return static_cast<int>(icount_ - start);
 }
@@ -274,12 +290,14 @@ done:
 void Arm926::add_exec_hook(u32 addr, std::function<bool(Arm926&)> fn) {
   addr &= ~1u;
   hooks_[addr] = std::move(fn);
+  if (jit_) jit_reset();
   hook_bloom_[(addr >> 1) & 0x3FFF] = 1;
   has_hooks_ = true;
 }
 
 void Arm926::remove_exec_hook(u32 addr) {
   hooks_.erase(addr & ~1u);
+  if (jit_) jit_reset();
   std::fill(hook_bloom_.begin(), hook_bloom_.end(), 0);
   for (auto& kv : hooks_) hook_bloom_[(kv.first >> 1) & 0x3FFF] = 1;
   has_hooks_ = !hooks_.empty();
@@ -287,6 +305,7 @@ void Arm926::remove_exec_hook(u32 addr) {
 
 void Arm926::clear_exec_hooks() {
   hooks_.clear();
+  if (jit_) jit_reset();
   std::fill(hook_bloom_.begin(), hook_bloom_.end(), 0);
   has_hooks_ = false;
 }

@@ -40,6 +40,12 @@ class Bus {
   void load(u32 paddr, const u8* data, size_t len);
   void read_block(u32 paddr, u8* out, size_t len);
 
+  // Code pages (JIT): while a RAM page is protected, host_ptr_w() returns nullptr for it and every write (CPU, DMA, loaders) calls
+  // the watcher first; the watcher may unprotect the page. map_* drops all protection (and bumps the generation).
+  void set_code_watcher(std::function<void(u32 paddr, u32 len)> f) { code_watcher_ = std::move(f); }
+  void protect_page(u32 paddr);
+  void unprotect_page(u32 paddr);
+
   // The CPU registers a callback returning the current PC for diagnostics.
   void set_pc_provider(std::function<u32()> f) { pc_provider_ = std::move(f); }
   // Incremented on every map_*; lets the CPU know cached host pointers are stale.
@@ -65,6 +71,8 @@ class Bus {
   u32 cur_pc() const { return pc_provider_ ? pc_provider_() : 0xFFFFFFFFu; }
 
   std::vector<std::unique_ptr<Region>> regions_;
+  std::function<void(u32, u32)> code_watcher_;
+  std::vector<u8> prot_;  // per 4 KB page: 1 = protected code page
   std::vector<u8*> rd_pages_, wr_pages_;
   std::function<u32()> pc_provider_;
   u32 generation_ = 0;

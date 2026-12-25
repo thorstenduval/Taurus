@@ -12,6 +12,8 @@ import random
 import subprocess
 import sys
 
+sys.path[:] = [p for p in sys.path if os.path.abspath(p or '.') != os.path.dirname(os.path.abspath(__file__))]  # tools/dis.py shadows the stdlib
+
 from unicorn import (Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_MODE_THUMB, UcError)
 from unicorn.arm_const import *
 

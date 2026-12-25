@@ -57,7 +57,11 @@ static void run_case(const Case& c) {
   cpu.set_pc(c.code_addr | (c.thumb ? 1u : 0u));
   int n = 0;
   if (c.until) {
-    while (n < static_cast<int>(c.count) && cpu.pc() != c.until) n += cpu.run(1);
+    // Stop through a hook instead of single-stepping, so that the JIT gets to run whole blocks.
+    bool hit = false;
+    cpu.add_exec_hook(c.until, [&hit](Arm926& a) { hit = true; a.request_stop(); return true; });
+    n = cpu.run(static_cast<int>(c.count) + 1000);
+    if (hit) --n;
   } else {
     n = cpu.run(static_cast<int>(c.count));
   }

@@ -12,6 +12,46 @@ void Arm926::flush_tlb() {
   }
   tlb_epoch_ = tlb_epoch_n_ << 20;
   fetch_vpn_ = 0xFFFFFFFFu;
+  if (jit_) {
+    for (u32 i = 0; i < kTlbSize; ++i) jit_tlb_drop(i);
+    jit_jumps_changed(0, true);
+  }
+}
+
+void Arm926::flush_tlb_mva(u32 mva) {
+  if (fcse_) { flush_tlb(); return; }
+  auto hit = [&](const TlbEntry& e) { return (((e.tag & 0xFFFFFu) ^ (mva >> 12)) >> (e.size - 12)) == 0; };
+  for (u32 i = 0; i < kTlbSize; ++i) {
+    if (hit(itlb_[i])) itlb_[i].tag = 0xFFFFFFFFu;
+    if (hit(dtlb_[i])) { dtlb_[i].tag = 0xFFFFFFFFu; jit_tlb_drop(i); }
+  }
+  fetch_vpn_ = 0xFFFFFFFFu;
+  if (jit_) jit_jumps_changed(mva, false);
+}
+
+void Arm926::write_dacr(u32 v) {
+  u32 diff = dacr_ ^ v;
+  dacr_ = v;
+  if (!diff) return;
+  auto hit = [&](const TlbEntry& e) { return (diff >> ((e.fsr_perm >> 4) * 2)) & 3; };
+  for (u32 i = 0; i < kTlbSize; ++i) {
+    if (hit(itlb_[i])) itlb_[i].tag = 0xFFFFFFFFu;
+    if (hit(dtlb_[i])) { dtlb_[i].tag = 0xFFFFFFFFu; jit_tlb_drop(i); }
+  }
+  fetch_vpn_ = 0xFFFFFFFFu;
+  if (jit_) jit_domains_changed(diff);
+}
+
+void Arm926::jit_tlb_fill(u32 i, u32 va, u32 mva) {
+  jit_tlb_drop(i);
+  const TlbEntry& e = dtlb_[i];
+  if (e.smask || va != mva || !e.host_r) return;
+  const u32 page = va & ~0xFFFu;
+  auto set = [&](JitTlb& t, u8* host) { t.tag = page; t.add = reinterpret_cast<u64>(host) - page; };
+  if (e.perm & 1) set(jit_rd_[0][i], e.host_r);
+  if (e.perm & 4) set(jit_rd_[1][i], e.host_r);
+  if (e.host_w && (e.perm & 2)) set(jit_wr_[0][i], e.host_w);
+  if (e.host_w && (e.perm & 8)) set(jit_wr_[1][i], e.host_w);
 }
 
 u8 Arm926::ap_perm(u32 ap) const {
@@ -42,6 +82,7 @@ Arm926::Walk Arm926::walk(u32 mva) {
   auto perm_of = [&](u32 ap) -> u8 { return dacc == 3 ? 15 : ap_perm(ap); };
   if (sect) {
     e.pa_base = (d1 & 0xFFF00000u) | (mva & 0x000FF000u);
+    e.size = 20;
     e.perm = perm_of((d1 >> 10) & 3);
     w.ok = true;
     return w;
@@ -56,6 +97,7 @@ Arm926::Walk Arm926::walk(u32 mva) {
       return w;
     case 1:  // large page, subpage AP by VA[15:14]
       e.pa_base = (d2 & 0xFFFF0000u) | (mva & 0xF000u);
+      e.size = 16;
       e.perm = perm_of((d2 >> (4 + 2 * ((mva >> 14) & 3))) & 3);
       break;
     case 2: {  // small page, four 1 KB subpages
@@ -99,7 +141,6 @@ void Arm926::prefetch_abort(u32 fsr) {
 }
 
 Arm926::TlbEntry* Arm926::tlb_miss(TlbEntry* tlb, u32 va, u32 mva, Access a, bool user) {
-  (void)va;
   TlbEntry* slot = &tlb[(mva >> 12) & (kTlbSize - 1)];
   auto fault = [&](u32 fsr) {
     if (a == Access::Fetch) prefetch_abort(fsr);
@@ -113,6 +154,7 @@ Arm926::TlbEntry* Arm926::tlb_miss(TlbEntry* tlb, u32 va, u32 mva, Access a, boo
     e.host_r = bus_.host_ptr(e.pa_base);
     e.host_w = bus_.host_ptr_w(e.pa_base);
     *slot = e;
+    if (jit_ && tlb == dtlb_) jit_tlb_fill(static_cast<u32>(slot - dtlb_), va, mva);
     return slot;
   }
   Walk w = walk(mva);
@@ -123,6 +165,7 @@ Arm926::TlbEntry* Arm926::tlb_miss(TlbEntry* tlb, u32 va, u32 mva, Access a, boo
     w.e.host_w = bus_.host_ptr_w(w.e.pa_base);
   }
   *slot = w.e;
+  if (jit_ && tlb == dtlb_) jit_tlb_fill(static_cast<u32>(slot - dtlb_), va, mva);
   u32 need = a == Access::Write ? (user ? 8u : 2u) : (user ? 4u : 1u);
   if (!(slot->perm & need)) fault(slot->fsr_perm);
   return slot;

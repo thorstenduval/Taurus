@@ -7,7 +7,21 @@
 
 namespace taurus {
 
-Bus::Bus() : rd_pages_(1u << 20, nullptr), wr_pages_(1u << 20, nullptr) {}
+Bus::Bus() : prot_(1u << 20, 0), rd_pages_(1u << 20, nullptr), wr_pages_(1u << 20, nullptr) {}
+
+void Bus::protect_page(u32 paddr) {
+  u32 p = paddr >> 12;
+  if (!wr_pages_[p]) return;  // ROM/MMIO or already protected
+  prot_[p] = 1;
+  wr_pages_[p] = nullptr;
+}
+
+void Bus::unprotect_page(u32 paddr) {
+  u32 p = paddr >> 12;
+  if (!prot_[p]) return;
+  prot_[p] = 0;
+  wr_pages_[p] = rd_pages_[p];
+}
 
 void Bus::map_ram(u32 base, u32 size, const char* name) {
   auto r = std::make_unique<Region>();
@@ -46,6 +60,7 @@ void Bus::rebuild_pages() {
   ++generation_;
   std::fill(rd_pages_.begin(), rd_pages_.end(), nullptr);
   std::fill(wr_pages_.begin(), wr_pages_.end(), nullptr);
+  std::fill(prot_.begin(), prot_.end(), 0);
   for (auto& up : regions_) {
     Region* r = up.get();
     u64 first = (static_cast<u64>(r->base) + 0xFFF) >> 12;
@@ -89,6 +104,7 @@ u32 Bus::slow_read(u32 paddr, int size) {
 }
 
 void Bus::slow_write(u32 paddr, u32 v, int size) {
+  if (prot_[paddr >> 12] && code_watcher_) code_watcher_(paddr, static_cast<u32>(size));
   Region* r = find(paddr);
   if (!r) return unmapped_write(paddr, v, size);
   if (r->kind == Region::Mmio) return r->dev->write(paddr, v, size);
@@ -128,6 +144,7 @@ void Bus::write32(u32 a, u32 v) {
 void Bus::load(u32 paddr, const u8* data, size_t len) {
   for (size_t i = 0; i < len; ++i) {
     Region* r = find(paddr + static_cast<u32>(i));
+    if (prot_[(paddr + i) >> 12] && code_watcher_) code_watcher_(paddr + static_cast<u32>(i), 1);
     if (r && r->kind != Region::Mmio) r->data[paddr + i - r->base] = data[i];
     else write8(paddr + static_cast<u32>(i), data[i]);
   }
