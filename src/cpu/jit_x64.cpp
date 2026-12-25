@@ -162,7 +162,8 @@ FlagInfo arm_info(u32 i) {
         return done(f);
       }
       if ((i & 0x01900000) == 0x01000000) {
-        if ((i & 0x0FFFFFF0) == 0x012FFF10 || (i & 0x0FFFFFF0) == 0x012FFF30) { f.end = true; return done(f); }  // BX, BLX
+        const u32 bx = i & 0x0FFFFFF0;
+        if (bx == 0x012FFF10 || bx == 0x012FFF20 || bx == 0x012FFF30) { f.end = true; return done(f); }  // BX, BXJ (the Java VM's dispatch), BLX
         if ((i & 0x0FFF0FF0) == 0x016F0F10 && rd != 15 && rm != 15) return done(f);                              // CLZ
         if ((i & 0x0FBF0FFF) == 0x010F0000 || (i & 0x0FB0FFF0) == 0x0120F000) return opaque(false);              // MRS, MSR
         return opaque((i & 0xF0) != 0x80 && (i & 0x90) != 0x80);
@@ -248,6 +249,15 @@ class Jit {
     jump_domains_ = 0;
     c.jit_exit_ = true;
     ++n_jumpclear_;
+  }
+  // Blocks that are going away: forget the jumps to them only. (Direct jumps never leave a page, so nothing else points at them.)
+  void drop_jumps(const std::vector<u64>& keys) {
+    for (u64 k : keys) {
+      const u32 key = static_cast<u32>(k);
+      auto& e = c.jit_jump_[(k >> 32) & 1][(key >> 1) & (Arm926::kJumpSize - 1)];
+      if (e.key == key) e.key = 6;  // like 2 never a valid key, but still listed in jump_used_
+    }
+    c.jit_exit_ = true;
   }
   void jumps_changed(u32 mva, bool all) {
     if (all || jump_pages_[(mva >> 12) & 4095] || jump_sections_[mva >> 20]) clear_jumps();
@@ -958,8 +968,8 @@ void Jit::arm_body(u32 i) {
           store(rd, RAX);
           return;
         }
-        load(RAX, src(rm_));                         // BX, BLX
-        if (i & 0x20) store_imm(14, pc + 4);
+        load(RAX, src(rm_));                         // BX, BXJ, BLX
+        if ((i & 0x30) == 0x30) store_imm(14, pc + 4);
         exit_eax();
         return;
       }
@@ -992,8 +1002,11 @@ void Jit::arm_body(u32 i) {
   Op o;
   if (i & (1u << 25)) {
     const u32 rot = ((i >> 8) & 15) * 2;
-    if (S && logical && rot && live_c()) { interpret(); return; }
     o = imm(rotr32(i & 0xFF, rot));
+    if (S && logical && rot && live_c()) {  // C = bit 31 of the constant; stored inverted, and kept by commit()
+      if (!((in.fuse ? in.live_fused : in.live) & FC)) { interpret(); return; }
+      if (o.v >> 31) alu_ri(4, kFlags, ~host_mask(FC)); else alu_ri(1, kFlags, host_mask(FC));
+    }
   } else if (i & 0x10) {
     if (S && logical && live_c()) { interpret(); return; }
     shift_reg(type, g(rm_), g(rs));
@@ -1221,12 +1234,12 @@ void Jit::written(u32 pa, u32 len) {
     for (u32 k = a; k <= z; ++k) m |= 1ull << k;
     if (!(it->second.chunks & m)) return;
     for (u64 k : it->second.keys) blocks_.erase(k);
+    drop_jumps(it->second.keys);
     pages_.erase(it);
     ++n_inval_;
     Churn& ch = churn_[pa >> 12];
     ++ch.invals;
     ch.visits = 0;
-    clear_jumps();
   }
   c.bus_.unprotect_page(pa);
   refresh_write_pointers();

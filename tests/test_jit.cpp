@@ -67,6 +67,32 @@ TEST(jit_code_modifies_itself) {
   CHECK_EQ(s.r(0), 170);
 }
 
+TEST(jit_bxj_and_constant_carry) {
+  // Every logical operation with a rotated constant (new C = its bit 31), old C 0 and 1, C read afterwards; loop closed with BXJ.
+  for (u32 opc : {0u, 1u, 8u, 9u, 12u, 13u, 14u, 15u})
+    for (u32 con : {0x102u, 0x2FFu, 0x480u, 0xB01u})  // 0x80000000, 0xF000000F, 0x80000000 (rot 8), 0x400
+      for (u32 cond : {14u, 0u, 2u, 8u}) {            // al, eq, cs, hi
+        Sys a, b;
+        b.cpu.set_jit(false);
+        for (Sys* s : {&a, &b}) {
+          s->put(CODE, {0xE1B030A2,                                                        // movs r3, r2, lsr #1 (C = bit 0 of r2)
+                        cond << 28 | 0x02100000 | opc << 21 | 1 << 16 | 4 << 12 | con,     // op{cond}s r4, r1, #con
+                        0xE0A55005, 0x82800001, 0x22800C01,                                // adc r5,r5,r5 ; addhi r0,r0,#1 ; addcs r0,r0,#256
+                        0xE0811002, 0xE2522001, 0x112FFF26, 0xEAFFFFFE});                  // add r1,r1,r2 ; subs r2 ; bxjne r6 ; b .
+          s->cpu.set_reg(1, 0x7FFFFFF0);
+          s->cpu.set_reg(2, 40);
+          s->cpu.set_reg(6, CODE);
+          s->cpu.set_reg(14, 0x1234);
+          s->cpu.set_pc(CODE);
+          CHECK_EQ(s->cpu.run(320), 320);
+        }
+        for (int r = 0; r < 7; ++r) CHECK_EQ(a.r(r), b.r(r));
+        CHECK_EQ(a.r(2), 0u);
+        CHECK_EQ(a.r(14), 0x1234u);
+        CHECK_EQ(a.cpu.cpsr(), b.cpu.cpsr());
+      }
+}
+
 TEST(jit_data_next_to_code) {
   Sys s;
   // loop: ldr r3,[r5] ; add r3,r3,#1 ; str r3,[r5] ; subs r2,r2,#1 ; bne loop ; b .

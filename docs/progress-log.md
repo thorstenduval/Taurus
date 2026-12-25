@@ -240,9 +240,14 @@ Open at the end of session 12 (sound, Block'd: see session 13):
 - End key = power key, on Pearl: interrupt 0 plus the level in register 22 bit 0. End goes to the home screen, asks "Close application?" in a
   game, and a long press switches the phone off. The old matrix position (7) was a wrong guess; position 27 is the music key.
 - JIT: run-time generated code is compiled again (docs/jit.md). Bounce Tales with music, 99 s of phone time: 88 s -> 17 s on the i5-3317U.
+  BXJ (the Java VM's bytecode dispatch) and logical operations with a rotated constant are native now, and a change to generated code only
+  forgets the jumps into its own page. Speed while playing: Block'd 1.5-1.7x real time, City Bloxx 0.96-1.46x (its title screen 0.65x).
   Beware: `TAURUS_JTHROW=1` hooks the Java VM's hottest page and makes games about 4x slower; do not measure speed with it.
 - New: `--wav FILE`, `TAURUS_DSPLOG=1` (DSP messages), `TAURUS_OSMSG=N` (N bytes per message).
+Checked: ctest 6/6; JIT = interpreter after 1.5 G instructions; cpu_diff 10,000 ARM + 5,000 Thumb cases without a difference; 260 s of Block'd
+without a crash; Block'd, Bounce Tales and City Bloxx play music without gaps (City Bloxx: two, 0.1 s in all, while it loads).
 Open:
+- City Bloxx is slower than real time on its title screen, so its music stutters there on the i5-3317U.
 - Key tones: message `.. e1 20 13 ..` makes the DSP generate a tone itself; the parameters are not decoded, nothing is played.
 - No "start without SIM?" question at power-on. TAURUS_SECSTATE 1..8 (with SIMREADY 1 or 3) all stop at a white screen.
 - Radio: "Radio off" right after start; the FM tuner on I2C (reads are not modelled) is the likely reason, not traced.
