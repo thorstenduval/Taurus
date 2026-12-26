@@ -293,6 +293,11 @@ device 0x0C, resource 0xF3, object 0x06 (sent through 0xF03AC42A). Body: stream,
 | 3F, 51 | stream parameters, effects | 40, 52: status |
 
 - Playback block: 0x780 bytes = 240 samples left, then 240 right, 24 bit in 32-bit words, 48 kHz (5 ms); the ring holds 16.
+- Buffer 2 is the voice path (calls, but also AMR files and AMR sounds in Java games; the MCU decodes AMR, too): 16-bit mono PCM at 8 kHz,
+  0x140 bytes = 20 ms per block, ring of 0x2800 bytes. +4 of message 34 is the write position there as well, +8 the number of blocks.
+- Playing position: the DSP publishes the milliseconds played in a table in shared memory; 0xF05E0508(id, u32* out) looks it up. Ids (from
+  0xF0145524): 2, 4, 6 = music, 3, 7 = voice. The Media player uses it for AAC and AMR (0xF01D21DA); MIDI counts by itself. `hle_dsp.cpp`
+  answers the call. Without that the table pointer hits left-over boot code and the position is always 109 s (bar full at once).
 - Shared memory base at [0xD9C3E464 + 0x30], valid offsets 0x140000..0x1C0000. Copies: 0xF05DFA58 (to DSP), 0xF05DFA60 (from DSP).
 - Mixer flags: [[0xD964D0E4] + 4], bit 0x10 = waiting for a 35. With one stream on the loudspeaker (0xF02DCCAE) a 35 also puts the mixer to
   sleep until message 6A of resource 0x0B arrives (0xF013FD06 -> 0xF0144BEC).
