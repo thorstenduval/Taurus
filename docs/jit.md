@@ -26,10 +26,17 @@ computes all flags; then guest memory is bit-identical too.
 - **Block linking**: constant jumps inside a page are patched to direct jumps. Everything else goes through the jump cache
   (`jit_jump_`, keyed by VA), which is cleared when a code mapping may have changed. Blocks are stored by physical + virtual address,
   so they survive that.
-- **Modified code**: a RAM page with compiled code is write-protected in the bus. Writes to 64-byte pieces that hold code drop all
-  blocks of the page; other writes to it just take the slow path. Covers CPU stores, DMA and the HLE loaders.
-- **Generated code**: the firmware builds its drawing loops at run time (page 0xD95FB000). A page changed more than 200 times is compiled
-  again only after 100 visits since the last change. (It used to be left to the interpreter for good: Bounce Tales ran 5x slower.)
+- **Modified code**: a RAM page with compiled code is write-protected in the bus. Writes to words that translated code was made from drop
+  all blocks of the page; other writes to it just take the slow path. Covers CPU stores, DMA and the HLE loaders.
+- **Code next to busy data**: after 256 such other writes a page is not protected any more; its blocks check themselves instead. They
+  compare their instructions in guest memory with what they were translated from, end after every store, and assume nothing about code or
+  constants outside themselves. This is for page 0xD95FB000: the Java VM's handler table (word 0 = `b 0xD95FB46C`, a stub that jumps to
+  the software dispatcher 0xF071AC54; reached with BXJ after every bytecode, because we report "no Jazelle") and the VM's variables; the one
+  at 0xD95FB468 is written all the time. (Earlier notes took this page for run-time generated drawing loops. That was wrong.)
+- **Changed often**: a page whose code changed more than 200 times is compiled again only after 100 visits since the last change.
+- **Known loops** (`Jit::run_loop`): the kernel's row copy (0xF030C4E0), row fill (0xF0323668) and 32-byte block copy (0xF01040B0) are
+  recognised by their exact code. Whole passes run natively and are charged the instructions they stand for, within the budget and
+  one page, so timing and results do not change.
 - **Cold code** is interpreted until a block has been reached 3 times.
 
 TLB maintenance is now precise for both engines: `c8,cN,1` drops one mapping, DACR writes drop only domains whose access changed

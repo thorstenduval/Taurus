@@ -207,3 +207,57 @@ TEST(jit_interrupt_from_store) {
   CHECK_EQ(s.cpu.reg(14), CODE + 0x10 + 4);
   CHECK_EQ(s.cpu.spsr() & PSR_Z, PSR_Z);
 }
+
+TEST(jit_known_loops) {
+  // The firmware's copy/fill loops run natively (Jit::run_loop): registers, memory, flags and instruction counts must match the
+  // interpreter at every budget, across pages, for overlapping ranges, misaligned pointers, negative and zero lengths.
+  const std::initializer_list<u32> loops[3] = {
+      {0xE1500007, 0xB4952004, 0xB2841004, 0xB5842000, 0xB1A04001, 0xB2800001, 0xBAFFFFF8, 0xEAFFFFFE},
+      {0xE15C0002, 0xD28CC001, 0xD4801004, 0xDAFFFFFB, 0xEAFFFFFE},
+      {0x28B15018, 0x28A05018, 0x28B15018, 0x28A05018, 0x22522020, 0x2AFFFFF9, 0xEAFFFFFE}};
+  u32 seed = 1;
+  auto rnd = [&](u32 n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+  Sys a, b;
+  b.cpu.set_jit(false);
+  for (u32 round = 0; round < 1500; ++round) {
+    const u32 kind = round % 3, at = CODE + kind * 0x40;
+    const u32 src = 0x10000 + rnd(0x1000) * 4 + (rnd(16) ? 0 : rnd(4));
+    const u32 dst = rnd(3) ? 0x20000 + rnd(0x1000) * 4 + (rnd(16) ? 0 : rnd(4)) : src + rnd(40) * 4 - 80;
+    const u32 n = rnd(8) ? rnd(3000) : rnd(20) - 10, start = rnd(5) - 2, flags = rnd(16);
+    for (Sys* s : {&a, &b}) {
+      s->put(at, loops[kind]);
+      for (u32 r = 0; r < 13; ++r) s->cpu.set_reg(static_cast<int>(r), 0x1000 * r + round);
+      if (kind == 0) { s->cpu.set_reg(0, start); s->cpu.set_reg(7, start + n); s->cpu.set_reg(4, dst); s->cpu.set_reg(5, src); }
+      if (kind == 1) { s->cpu.set_reg(12, start); s->cpu.set_reg(2, start + n); s->cpu.set_reg(0, dst); }
+      if (kind == 2) { s->cpu.set_reg(1, src & ~3u); s->cpu.set_reg(0, dst & ~3u); s->cpu.set_reg(2, n < 3000 ? n : 0); }
+      s->set_flags(flags);
+      s->cpu.set_pc(at);
+    }
+    for (int k = 0; k < 6; ++k) {
+      const int budget = k == 5 ? 30000 : static_cast<int>(1 + rnd(2500));
+      a.cpu.run(budget);
+      b.cpu.run(budget);
+      CHECK_EQ(a.cpu.pc(), b.cpu.pc());
+      for (int r = 0; r < 15; ++r) CHECK_EQ(a.r(r), b.r(r));
+    }
+    CHECK_EQ(a.cpu.cpsr(), b.cpu.cpsr());
+    CHECK_EQ(a.cpu.instr_count(), b.cpu.instr_count());
+    if (round % 50 == 49)
+      for (u32 m = 0xF000; m < 0x28000; m += 4) CHECK_EQ(a.bus.read32(m), b.bus.read32(m));
+  }
+}
+
+TEST(jit_literal_next_to_busy_data) {
+  // Constants the code reads from its own page must not be frozen into self-checking blocks.
+  Sys s;
+  // counter ; loop: ldr r3,[pc,#16] ; add r1,r1,r3 ; str r1,[r5] ; subs r2,r2,#1 ; bne loop ; b . ; literal at CODE+0x1C
+  s.put(CODE, {0, 0xE59F3010, 0xE0811003, 0xE5851000, 0xE2522001, 0x1AFFFFFA, 0xEAFFFFFE, 1});
+  s.cpu.set_reg(5, CODE);
+  s.cpu.set_reg(2, 1000000);
+  s.cpu.set_pc(CODE + 4);
+  s.cpu.run(5 * 2000);
+  CHECK_EQ(s.r(1), 2000);
+  s.bus.write32(CODE + 0x1C, 5);
+  s.cpu.run(5 * 100);
+  CHECK_EQ(s.r(1), 2500);
+}

@@ -309,7 +309,7 @@ class Jit {
 
   Arm926& c;
   u8 *base_ = nullptr, *p_ = nullptr, *start_ = nullptr;
-  const u8 *enter_ = nullptr, *slow_ = nullptr, *exit_ = nullptr, *exit_nolink_ = nullptr;
+  const u8 *enter_ = nullptr, *slow_ = nullptr, *loop_ = nullptr, *exit_ = nullptr, *exit_nolink_ = nullptr;
   bool strict_ = false, stats_ = false;
   int max_block_ = kMaxBlock;
   u32 threshold_ = 3;
@@ -711,6 +711,9 @@ class Jit {
   void analyse(u32 va);
   const u8* compile(u32 va);
   void emit_thunks();
+  enum LoopKind : u32 { NoLoop, CopyRow, FillRow, CopyBlock };
+  LoopKind known_loop() const;
+  static void run_loop(Arm926* c, u32 kind) noexcept;
   static int exec_slow(Arm926* c, u32 op, u32 rem, u32 key) noexcept;
 };
 
@@ -990,7 +993,7 @@ void Jit::arm_body(u32 i) {
       Op o = imm(i & 0xFFF);
       if (!I && S && rn == 15 && !B && rd != 15 && P && !W) {
         const u32 a = U ? pc + 8 + o.v : pc + 8 - o.v;
-        if (in_granule(a) && !(a & 3)) { mark(a); store_imm(rd, load_le32(host_ + (a - gran_base_))); return; }
+        if (in_granule(a) && !(a & 3) && !check_) { mark(a); store_imm(rd, load_le32(host_ + (a - gran_base_))); return; }
       }
       if (I) {
         o = g(rm_);
@@ -1071,6 +1074,15 @@ const u8* Jit::compile(u32 va) {
       o += half ? 2 : 4;
     }
   }
+  if (const LoopKind kind = known_loop()) {            // worth a call only if there is enough left to do
+    load(RAX, kind == CopyRow ? g(7) : g(2));
+    if (kind != CopyBlock) alu(5, RAX, kind == CopyRow ? g(0) : g(12));
+    alu_ri(7, RAX, kind == CopyBlock ? 128 : 12);
+    const size_t few = jcc(CL);
+    mov_ri(RAX, kind);
+    call_to(loop_);
+    bind(few);
+  }
   alu_ri(5, kLeft, n);
   const size_t noroom = jcc(CL);
   for (cur_ = 0; cur_ < n; ++cur_) {
@@ -1143,6 +1155,83 @@ void Jit::emit_thunks() {
   b(0x48); b(0x83); b(0xC4); b(8);                    // drop the return address
   jmp_to(leave);
   while (pos() & 15) b(0xCC);
+  loop_ = p_;                                         // eax = LoopKind
+  b(0x48); b(0x83); b(0xEC); b(8);
+  spill(true);
+  rr(0x89, RBP, RDI, true);
+  mov_rr(RSI, RAX);
+  b(0x48); b(0xB8); q(reinterpret_cast<u64>(&Jit::run_loop));
+  b(0xFF); b(0xD0);
+  spill(false);
+  b(0x48); b(0x83); b(0xC4); b(8);
+  b(0xC3);
+  while (pos() & 15) b(0xCC);
+}
+
+// The firmware's copy and fill loops, recognised by their exact code (docs/jit.md "Known loops").
+Jit::LoopKind Jit::known_loop() const {
+  static constexpr u32 kCopyRow[] = {0xE1500007, 0xB4952004, 0xB2841004, 0xB5842000, 0xB1A04001, 0xB2800001, 0xBAFFFFF8};
+  static constexpr u32 kFillRow[] = {0xE15C0002, 0xD28CC001, 0xD4801004, 0xDAFFFFFB};
+  static constexpr u32 kCopyBlock[] = {0x28B15018, 0x28A05018, 0x28B15018, 0x28A05018, 0x22522020, 0x2AFFFFF9};
+  if (thumb_ || check_ || strict_) return NoLoop;
+  auto same = [&](const u32* w, size_t n) {
+    if (ins_.size() != n) return false;
+    for (size_t i = 0; i < n; ++i) if (ins_[i].op != w[i]) return false;
+    return true;
+  };
+  if (same(kCopyRow, 7)) return CopyRow;
+  if (same(kFillRow, 4)) return FillRow;
+  if (same(kCopyBlock, 6)) return CopyBlock;
+  return NoLoop;
+}
+
+// Called at the head of a known loop: does as many whole passes as possible at once, counting their instructions, and leaves everything as
+// if they had been executed one by one. It stops before the budget, a page end or a page without a direct pointer; the translated
+// code continues from there (and always does the last pass, which sets the flags).
+void Jit::run_loop(Arm926* c, u32 kind) noexcept {
+  u32* r = c->r_;
+  auto ptr = [&](const Arm926::JitTlb (&t)[2][Arm926::kTlbSize], u32 va) -> u8* {
+    const auto& e = t[c->user_][(va >> 12) & (Arm926::kTlbSize - 1)];
+    return e.tag == (va & ~0xFFFu) ? reinterpret_cast<u8*>(e.add + va) : nullptr;
+  };
+  auto room = [](u32 va) { return 0x1000u - (va & 0xFFF); };
+  // Forward copy with the guest's own order: overlapping ranges must repeat words as the loop would.
+  auto copy = [](u8* d, const u8* s, u32 n, u32 unit) {
+    if (d + n <= s || s + n <= d) { std::memcpy(d, s, n); return; }
+    for (u32 i = 0; i < n; i += unit) { u8 t[16]; std::memcpy(t, s + i, unit); std::memcpy(d + i, t, unit); }
+  };
+  if (c->jit_left_ <= 0) return;
+  const u32 left = static_cast<u32>(c->jit_left_);
+  if (kind == CopyRow) {         // while (r0 < r7) { *r4++ = *r5++; ++r0; }  r2 = the word, r1 = r4
+    if (static_cast<s32>(r[0]) >= static_cast<s32>(r[7]) || ((r[4] | r[5]) & 3)) return;
+    const u32 n = std::min({r[7] - r[0], left / 7, room(r[4]) / 4, room(r[5]) / 4});
+    const u8* s = ptr(c->jit_rd_, r[5]);
+    u8* d = ptr(c->jit_wr_, r[4]);
+    if (!n || !s || !d) return;
+    copy(d, s, n * 4, 4);
+    r[2] = load_le32(d + n * 4 - 4);
+    r[0] += n; r[4] += n * 4; r[5] += n * 4; r[1] = r[4];
+    c->jit_left_ -= static_cast<s32>(n * 7);
+  } else if (kind == FillRow) {  // while (r12 <= r2) { ++r12; *r0++ = r1; }
+    if (static_cast<s32>(r[12]) >= static_cast<s32>(r[2]) || (r[0] & 3)) return;
+    const u32 n = std::min({r[2] - r[12], left / 4, room(r[0]) / 4});
+    u8* d = ptr(c->jit_wr_, r[0]);
+    if (!n || !d) return;
+    for (u32 i = 0; i < n; ++i) store_le32(d + i * 4, r[1]);
+    r[12] += n; r[0] += n * 4;
+    c->jit_left_ -= static_cast<s32>(n * 4);
+  } else {                       // while (carry) { 32 bytes from r1 to r0 in two LDM/STM {r3,r4,r12,lr}; carry = r2 >= 32; r2 -= 32; }
+    if ((c->jit_flags_ & kHC) || ((r[0] | r[1]) & 3)) return;  // kHC is the inverted carry
+    const u32 n = std::min({r[2] / 32, left / 6, room(r[0]) / 32, room(r[1]) / 32});
+    const u8* s = ptr(c->jit_rd_, r[1]);
+    u8* d = ptr(c->jit_wr_, r[0]);
+    if (!n || !s || !d) return;
+    copy(d, s, n * 32, 16);
+    const u8* e = d + n * 32 - 16;
+    r[3] = load_le32(e); r[4] = load_le32(e + 4); r[12] = load_le32(e + 8); r[14] = load_le32(e + 12);
+    r[0] += n * 32; r[1] += n * 32; r[2] -= n * 32;
+    c->jit_left_ -= static_cast<s32>(n * 6);
+  }
 }
 
 // One instruction through the interpreter, called from generated code. Returns nonzero if the generated code must not go on.
@@ -1204,7 +1293,7 @@ const u8* Jit::lookup() {
     if (heat + 1u < threshold_) { ++heat; return nullptr; }
     const u8* host = c.bus_.host_ptr(pa & ~0xFFFu);
     if (!host) return nullptr;
-    // Code that keeps changing (the firmware generates its drawing loops at run time): only worth compiling once it has run for a while.
+    // Code that keeps changing (docs/jit.md "Changed often"): only worth compiling once it has run for a while.
     auto ch = churn_.find(pa >> 12);
     if (ch != churn_.end() && ch->second.invals > 200 && ++ch->second.visits < 100) return nullptr;
     check_ = ch != churn_.end() && ch->second.check;

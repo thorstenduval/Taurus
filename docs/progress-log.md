@@ -251,3 +251,31 @@ Open:
 - Key tones: message `.. e1 20 13 ..` makes the DSP generate a tone itself; the parameters are not decoded, nothing is played.
 - No "start without SIM?" question at power-on. TAURUS_SECSTATE 1..8 (with SIMREADY 1 or 3) all stop at a white screen.
 - Radio: "Radio off" right after start; the FM tuner on I2C (reads are not modelled) is the likely reason, not traced.
+
+## Session 14: where the time goes, and Johnny
+
+Question: are the games slow because Java runs on an emulated ARM? Shares of guest instructions while playing: Java interpreter 7-25%, drawing
+loops and memory copies 29-79%, the rest other firmware code.
+
+Done (screens and instruction counts identical to before in Block'd, Bounce Tales and City Bloxx; JIT = interpreter after 1.5 G instructions):
+- Screen: DMA frames go to the panel a page at a time (was one device write per pixel, a third of the host time in the City Bloxx menu).
+- JIT: the Java dispatch stub is no longer translated again ~450,000 times per 100 s (self-checking blocks, docs/jit.md).
+- JIT: three copy/fill loops run natively.
+
+Speed, headless, same key presses, i5-3317U (1x = real time):
+
+| | before | after |
+|---|---|---|
+| City Bloxx menu | 0.70x | 1.23x |
+| City Bloxx tutorial/game | 1.2x | 1.9x |
+| Block'd | 1.75x | 3.0x |
+| Bounce Tales | 1.2x | 1.7x |
+
+Comparing runs: `TAURUS_NORTC=1` and a kept state whose rtc.txt has a host time in the future (else the clock differs between runs).
+
+Johnny (`../Johnny`, our J2ME emulator) as the Java engine:
+- Its interpreter cannot replace the VM's inside the phone: objects, stack slots, class data, heap and threads are laid out differently, and the
+  firmware's garbage collector and native methods work on the VM's own structures.
+- Handing a whole game over (phone starts a suite -> run its JAR in Johnny in our window -> back to the phone) is possible. Tried with the
+  phone's own JARs for 14 s each: Bounce Tales, Block'd, Diamond Rush and Guitar Rock Tour 2 start and draw; City Bloxx and Snake 3D need
+  the 3D API (javax.microedition.m3g), which Johnny does not have; Rally Stars stops with an exception in GameCanvas/Image.createImage.
