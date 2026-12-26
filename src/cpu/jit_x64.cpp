@@ -213,6 +213,7 @@ FlagInfo arm_info(u32 i) {
 
 class Jit {
  public:
+  static constexpr u32 kNoRoom = 0xFFFFFFFFu, kStale = 0xFFFFFFFEu;  // jit_site_ values that are not link sites
   explicit Jit(Arm926& cpu) : c(cpu) {
     void* p = mmap(nullptr, kCodeSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) return;
@@ -240,6 +241,7 @@ class Jit {
   void enter(const u8* code) { reinterpret_cast<void (*)(Arm926*, const u8*)>(reinterpret_cast<u64>(enter_))(&c, code); }
   void link();
   void reset();
+  void stale();
   void written(u32 pa, u32 len);
   void clear_jumps() {
     for (Arm926::JitJump* e : jump_used_) e->key = 2;
@@ -294,10 +296,12 @@ class Jit {
   static constexpr size_t kCodeSize = 64u << 20;
   static constexpr int kMaxBlock = 48;
   static constexpr u32 kHeatSize = 1u << 16;
-  static constexpr u32 kNoRoom = 0xFFFFFFFFu;
+  static constexpr u32 kDataWrites = 256;
 
-  struct Block { const u8* code; };
-  struct Page { u64 chunks = 0; std::vector<u64> keys; };  // chunks: 64-byte pieces that contain translated code
+  // guest/src: self-checking blocks only (see Churn::check): where the instructions are and what they were when translated.
+  struct Block { const u8* code; const u8* guest = nullptr; std::vector<u8> src; };
+  using Words = std::array<u64, 16>;                       // one bit per 32-bit word of a page
+  struct Page { Words words{}; std::vector<u64> keys; };   // words that translated code was made from
   struct Insn { u32 pc, op; FlagInfo f; u32 live = FALL, live_fused = FALL; bool fuse = false; };
   struct Op { enum Kind { Reg, Mem, Imm } k; u32 v; };     // host register / guest register in memory / constant
   struct Slow { std::vector<size_t> from; u32 op, pc; u32 rem; size_t back; };
@@ -312,8 +316,10 @@ class Jit {
   struct KeyHash { size_t operator()(u64 k) const { return static_cast<size_t>((k * 0x9E3779B97F4A7C15ull) >> 24); } };
   std::unordered_map<u64, Block, KeyHash> blocks_;
   std::unordered_map<u32, Page> pages_;
-  // Pages whose code was overwritten: how often, and how many blocks were reached there since the last time.
-  struct Churn { u32 invals = 0, visits = 0; };
+  // Pages whose code was overwritten: how often, and how many blocks were reached there since the last time. data: writes that only
+  // hit data next to the code; when there are many, watching the page costs more than it saves: `check` = it is not write-protected,
+  // instead every block of the page starts by comparing its instructions in guest memory with what it was translated from.
+  struct Churn { u32 invals = 0, visits = 0, data = 0; bool check = false; };
   std::unordered_map<u32, Churn> churn_;
   std::unordered_map<u32, u64> slow_hist_;
   std::vector<u8> heat_;
@@ -328,7 +334,8 @@ class Jit {
   u32 gran_mask_ = 0;          // block granule (4 KB, or 1 KB in subpage-protected pages)
   u32 gran_base_ = 0;
   const u8* host_ = nullptr;   // host address of gran_base_
-  u64 used_chunks_ = 0;
+  Words used_words_{};
+  bool check_ = false;         // translating a self-checking block
   size_t hf_pos_ = 0;          // host flags describe the guest flags if the emitter is still at this position
   HostFlags hf_ = NoFlags;
   u32 hf_valid_ = 0;
@@ -695,7 +702,10 @@ class Jit {
     op = thumb_ ? load_le16(h) : load_le32(h);
     return true;
   }
-  void mark(u32 va) { used_chunks_ |= 1ull << ((va & 0xFFF) >> 6); }
+  void mark(u32 va) { used_words_[(va & 0xFFF) >> 8] |= 1ull << ((va >> 2) & 63); }
+  bool may_store(const Insn& in) const {
+    return in.f.opaque || (in.f.mem && (thumb_ || ((in.op >> 26) & 3) != 1 || !(in.op & (1u << 20))));
+  }
   bool hooked(u32 va) const { return c.has_hooks_ && c.hook_bloom_[(va >> 1) & 0x3FFF] && c.hooks_.count(va); }
   u32 live_at(u32 va);
   void analyse(u32 va);
@@ -706,7 +716,7 @@ class Jit {
 
 // Flags that may be read before being overwritten when execution continues at `va` (same page only; conservative).
 u32 Jit::live_at(u32 va) {
-  if (strict_) return FALL;
+  if (strict_ || check_) return FALL;
   u32 live = 0, killed = 0, op;
   for (int n = 0; n < 12; ++n) {
     if (hooked(va) || !read_code(va, op)) break;
@@ -733,7 +743,7 @@ void Jit::analyse(u32 va) {
     mark(va);
     ins_.push_back(in);
     va += step;
-    if (in.f.end) break;
+    if (in.f.end || (check_ && may_store(in))) break;  // self-checking: a store may change what follows it
   }
   if (ins_.empty()) return;
   // Backward liveness. After the block: what the statically known successors read.
@@ -1037,7 +1047,7 @@ void Jit::arm_body(u32 i) {
 }
 
 const u8* Jit::compile(u32 va) {
-  used_chunks_ = 0;
+  used_words_ = {};
   analyse(va);
   if (ins_.empty()) return nullptr;
   if (pos() + 64 * 1024 > kCodeSize) return nullptr;  // caller resets and retries
@@ -1046,6 +1056,21 @@ const u8* Jit::compile(u32 va) {
   hf_ = NoFlags;
   const u8* entry = p_;
   const u32 n = static_cast<u32>(ins_.size());
+  std::vector<size_t> changed;
+  if (check_) {
+    const u8* h = host_ + (va - gran_base_);
+    u32 o = 0;
+    const u32 len = n * (thumb_ ? 2 : 4);
+    b(0x48); b(0xB8); q(reinterpret_cast<u64>(h));     // mov rax, guest code
+    while (o < len) {
+      const bool half = len - o < 4;
+      if (half) b(0x66);
+      rm(0x81, 7, RAX, static_cast<s32>(o));            // cmp [rax+o], instruction
+      if (half) { const u32 v = load_le16(h + o); b(v); b(v >> 8); } else d(load_le32(h + o));
+      changed.push_back(jcc(CNE));
+      o += half ? 2 : 4;
+    }
+  }
   alu_ri(5, kLeft, n);
   const size_t noroom = jcc(CL);
   for (cur_ = 0; cur_ < n; ++cur_) {
@@ -1068,6 +1093,12 @@ const u8* Jit::compile(u32 va) {
   mov_ri(RAX, key_of(va));
   mov_ri(RDX, kNoRoom);
   jmp_to(exit_);
+  if (!changed.empty()) {
+    for (size_t f : changed) bind(f);
+    mov_ri(RAX, key_of(va));
+    mov_ri(RDX, kStale);
+    jmp_to(exit_);
+  }
   while (pos() & 15) b(0xCC);
   ++n_blocks_;
   return entry;
@@ -1176,6 +1207,7 @@ const u8* Jit::lookup() {
     // Code that keeps changing (the firmware generates its drawing loops at run time): only worth compiling once it has run for a while.
     auto ch = churn_.find(pa >> 12);
     if (ch != churn_.end() && ch->second.invals > 200 && ++ch->second.visits < 100) return nullptr;
+    check_ = ch != churn_.end() && ch->second.check;
     thumb_ = t;
     user_ = c.user_;
     gran_mask_ = te->smask ? ~0x3FFu : ~0xFFFu;
@@ -1184,11 +1216,17 @@ const u8* Jit::lookup() {
     code = compile(pc);
     if (!code && !ins_.empty()) { reset(); code = compile(pc); }
     if (!code) return nullptr;
-    blocks_[bkey] = Block{code};
-    Page& pg = pages_[pa >> 12];
-    pg.chunks |= used_chunks_;
-    pg.keys.push_back(bkey);
-    if (c.bus_.host_ptr_w(pa)) {  // from now on writes to this page are watched
+    Block& bl = blocks_[bkey];
+    bl.code = code;
+    if (check_) {
+      bl.guest = host + (pc & 0xFFF);
+      bl.src.assign(bl.guest, bl.guest + ins_.size() * (t ? 2 : 4));
+    } else {
+      Page& pg = pages_[pa >> 12];
+      for (size_t i = 0; i < pg.words.size(); ++i) pg.words[i] |= used_words_[i];
+      pg.keys.push_back(bkey);
+    }
+    if (!check_ && c.bus_.host_ptr_w(pa)) {  // from now on writes to this page are watched
       c.bus_.protect_page(pa);
       for (u32 i = 0; i < Arm926::kTlbSize; ++i)
         if (c.dtlb_[i].pa_base == (pa & ~0xFFFu)) {
@@ -1214,6 +1252,22 @@ void Jit::link() {
   if (code && gen == n_reset_ + n_inval_) patch(site, static_cast<size_t>(code - base_));
 }
 
+// A self-checking block found other instructions in memory than it was made from: forget it, unless its key already has a newer one.
+void Jit::stale() {
+  const u32 pc = c.pc_, key = pc | ((c.cpsr_ & PSR_T) ? 1 : 0);
+  Arm926::TlbEntry* te;
+  try { te = c.tlb_find(c.itlb_, pc, Access::Fetch, c.user_); } catch (const Arm926::PrefetchAbortEx&) { return; }
+  const u64 bkey = (static_cast<u64>((te->pa_base & ~0xFFFu) | (c.user_ ? 1 : 0)) << 32) | key;
+  auto it = blocks_.find(bkey);
+  if (it == blocks_.end() || !it->second.guest || !std::memcmp(it->second.guest, it->second.src.data(), it->second.src.size())) return;
+  blocks_.erase(it);
+  drop_jumps({bkey});
+  ++n_inval_;
+  Churn& ch = churn_[te->pa_base >> 12];
+  ++ch.invals;
+  ch.visits = 0;
+}
+
 void Jit::reset() {
   ++n_reset_;
   for (auto& kv : pages_) c.bus_.unprotect_page(kv.first << 12);
@@ -1229,17 +1283,19 @@ void Jit::written(u32 pa, u32 len) {
   ++n_watch_;
   auto it = pages_.find(pa >> 12);
   if (it != pages_.end()) {
-    const u32 a = (pa & 0xFFF) >> 6, z = std::min(63u, ((pa & 0xFFF) + len - 1) >> 6);
-    u64 m = 0;
-    for (u32 k = a; k <= z; ++k) m |= 1ull << k;
-    if (!(it->second.chunks & m)) return;
+    const u32 a = (pa & 0xFFF) >> 2, z = std::min(1023u, ((pa & 0xFFF) + len - 1) >> 2);
+    bool hit = false;
+    for (u32 k = a; k <= z; ++k) hit |= (it->second.words[k >> 6] >> (k & 63)) & 1;
+    Churn& cn = churn_[pa >> 12];
+    if (!hit) {
+      if (++cn.data < kDataWrites) return;
+      cn.check = true;
+    }
     for (u64 k : it->second.keys) blocks_.erase(k);
     drop_jumps(it->second.keys);
     pages_.erase(it);
     ++n_inval_;
-    Churn& ch = churn_[pa >> 12];
-    ++ch.invals;
-    ch.visits = 0;
+    if (hit) { ++cn.invals; cn.visits = 0; }
   }
   c.bus_.unprotect_page(pa);
   refresh_write_pointers();
@@ -1286,7 +1342,8 @@ void Arm926::run_jit(u64 limit) {
     if (jit_pc_ != 2) {
       cpsr_ = (cpsr_ & 0x0FFFFFFFu) | unpack_flags(jit_flags_);
       set_pc(jit_pc_);
-      if (jit_site_ == 0xFFFFFFFFu) run_interp<false>(limit);  // the next block does not fit in the budget
+      if (jit_site_ == Jit::kNoRoom) run_interp<false>(limit);  // the next block does not fit in the budget
+      else if (jit_site_ == Jit::kStale) j.stale();
       else if (jit_site_) j.link();
     }
   }

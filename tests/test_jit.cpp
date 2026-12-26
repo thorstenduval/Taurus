@@ -49,6 +49,53 @@ TEST(jit_code_modified_often) {
   }
 }
 
+TEST(jit_code_next_to_busy_data) {
+  // The word before the loop is written all the time (the Java VM's counter and dispatch stub): such a page is not watched any more,
+  // its blocks check themselves. Changes must still be seen: from outside, by the code itself, ARM and Thumb.
+  Sys s;
+  // counter ; loop: add r0,r0,#1 ; str r0,[r5] ; add r1,r1,#1 ; subs r2,r2,#1 ; bne loop ; b .
+  s.put(CODE, {0, 0xE2800001, 0xE5850000, 0xE2811001, 0xE2522001, 0x1AFFFFFA, 0xEAFFFFFE});
+  s.cpu.set_reg(5, CODE);
+  s.cpu.set_reg(2, 1000000);
+  s.cpu.set_pc(CODE + 4);
+  s.cpu.run(5 * 2000);
+  CHECK_EQ(s.r(1), 2000);
+  CHECK_EQ(s.bus.read32(CODE), 2000);
+  u32 want = 2000;
+  for (u32 round = 0; round < 500; ++round) {               // from outside
+    const u32 step = round % 9 + 1;
+    s.bus.write32(CODE + 12, 0xE2811000 | step);
+    s.cpu.run(5 * 7);
+    want += step * 7;
+    CHECK_EQ(s.r(1), want);
+  }
+  s.bus.write32(CODE + 12, 0xE2811001);
+  s.cpu.set_reg(1, 0);
+  s.cpu.run(5 * 2000);
+  s.cpu.set_reg(5, CODE + 12);                              // the loop now overwrites its next instruction ...
+  s.cpu.set_reg(0, 0xE281100F);                             // ... with add r1,r1,#0x10 (r0 is incremented first)
+  s.cpu.set_reg(1, 0);
+  s.cpu.run(3);
+  CHECK_EQ(s.r(1), 0x10);
+
+  Sys t;
+  // Thumb, counter 2 bytes after the end: adds r0,#1 ; str r0,[r5] ; adds r1,#1 ; subs r2,#1 ; bne loop ; b . ; counter
+  t.puth(CODE, {0x3001, 0x6028, 0x3101, 0x3A01, 0xD1FA, 0xE7FE, 0, 0});
+  t.cpu.set_reg(5, CODE + 12);
+  t.cpu.set_reg(2, 1000000);
+  t.cpu.set_pc(CODE | 1);
+  t.cpu.run(5 * 2000);
+  CHECK_EQ(t.r(1), 2000);
+  want = 2000;
+  for (u32 round = 0; round < 500; ++round) {
+    const u32 step = round % 9 + 1;
+    t.bus.write16(CODE + 4, static_cast<u16>(0x3100 | step));
+    t.cpu.run(5 * 7);
+    want += step * 7;
+    CHECK_EQ(t.r(1), want);
+  }
+}
+
 TEST(jit_code_modifies_itself) {
   Sys s;
   // loop: add r0,r0,#1 ; str r4,[r5] ; add r0,r0,#1 (r5 points here) ; subs r2,r2,#1 ; bne loop ; b .
