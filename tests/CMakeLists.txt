@@ -5,6 +5,7 @@ add_executable(taurus_tests
   test_thumb.cpp
   test_system.cpp
   test_mmu.cpp
+  test_fat16.cpp
   test_hw.cpp
   test_jit.cpp)
 target_link_libraries(taurus_tests PRIVATE taurus_core)

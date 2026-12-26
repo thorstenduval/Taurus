@@ -9,6 +9,7 @@
 
 #include "boot/hle_patches.h"
 #include "common/log.h"
+#include "machine/fat16.h"
 #include "machine/raps2.h"
 
 namespace taurus {
@@ -65,6 +66,51 @@ bool PhoneState::load(std::string* err) {
   }
   TLOG(log::Cat::boot, log::Level::Info, "phone memory: %s", dir_.c_str());
   return true;
+}
+
+bool PhoneState::import_file(const std::string& path, std::string* msg) {
+  boot::CDrive& c = boot::cdrive();
+  const std::string name = std::filesystem::path(path).filename().string(), dir = phone_folder(name);
+  std::error_code ec;
+  if (c.img.empty()) { *msg = "there is no C: drive image"; return false; }
+  if (!std::filesystem::is_regular_file(path, ec)) { *msg = "cannot read " + path; return false; }
+  const u64 size = std::filesystem::file_size(path, ec);
+  if (ec || size > c.img.size()) { *msg = name + ": too big for the phone"; return false; }
+  std::vector<u8> d(static_cast<size_t>(size));
+  File f{std::fopen(path.c_str(), "rb")};
+  if (!f || std::fread(d.data(), 1, d.size(), f.get()) != d.size()) { *msg = "cannot read " + path; return false; }
+  Fat16 fs(c.img, [&c](size_t off, size_t n) { c.mark(off, n); });
+  std::string err;
+  if (!fs.add(dir, name, d, &err)) { *msg = name + ": " + err; return false; }
+  *msg = name + " -> C:" + dir + " (" + std::to_string(fs.free_bytes() >> 20) + " MB free)";
+  return true;
+}
+
+bool PhoneState::queue_file(const std::string& path, std::string* err) {
+  std::error_code ec;
+  const std::filesystem::path in = std::filesystem::path(dir_) / "inbox", name = std::filesystem::path(path).filename();
+  if (!std::filesystem::is_regular_file(path, ec)) { *err = name.string() + ": not a file"; return false; }
+  std::filesystem::create_directories(in, ec);
+  std::filesystem::copy_file(path, in / name, std::filesystem::copy_options::overwrite_existing, ec);
+  if (ec) { *err = name.string() + ": " + ec.message(); return false; }
+  return true;
+}
+
+void PhoneState::import_queued() {
+  std::error_code ec;
+  std::vector<std::filesystem::path> v;
+  for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(dir_) / "inbox", ec)) v.push_back(e.path());
+  std::sort(v.begin(), v.end());
+  std::vector<std::filesystem::path> done;
+  for (const auto& p : v) {
+    if (p.filename().string()[0] == '.') continue;
+    std::string msg;
+    const bool ok = import_file(p.string(), &msg);
+    std::printf("%s: %s\n", ok ? "added" : "NOT added", msg.c_str());
+    done.push_back(p);
+  }
+  if (!done.empty() && flush())  // the copies go only when the phone's memory is safely written; they are never the only ones
+    for (const auto& p : done) std::filesystem::remove(p, ec);
 }
 
 bool PhoneState::flush() {

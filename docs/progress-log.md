@@ -279,3 +279,20 @@ Johnny (`../Johnny`, our J2ME emulator) as the Java engine:
 - Handing a whole game over (phone starts a suite -> run its JAR in Johnny in our window -> back to the phone) is possible. Tried with the
   phone's own JARs for 14 s each: Bounce Tales, Block'd, Diamond Rush and Guitar Rock Tour 2 start and draw; City Bloxx and Snake 3D need
   the 3D API (javax.microedition.m3g), which Johnny does not have; Rally Stars stops with an exception in GameCanvas/Image.createImage.
+
+## Session 15: files onto the phone without USB
+
+The C: drive is our own FAT16 image, so files are written straight into it before the phone starts (`src/machine/fat16.*`, `tests/test_fat16.cpp`):
+- `--put FILE` (repeatable), or drop files on the window: they wait in `state/inbox` and are added at the next start; Cmd+R / Ctrl+R restarts.
+- Folder by extension (`phone_folder`): jar/jad -> C:/predefjava/predefgames, midi -> ringing tones, mp3/aac/... -> music, pictures ->
+  wallpapers, nth -> themes, video -> video clips, anything else -> received files. An existing name is never overwritten.
+- Checked with fsck_msdos: no new complaints (FAT[1] is already "incorrect" in the image we start from).
+- Java suites need no installation: Orcs & Elves II (JAR only) shows up in Games with its icon, starts and can be played.
+- Media player plays a 3:17 General MIDI file and the AAC ringing tones through the firmware's own synthesizer and decoder.
+- Not checked: whether AMR effects (Orcs & Elves II has only effects, no music) are heard; none were in a 200 s recording.
+
+AMR and the progress bar (same session):
+- AMR was mute: it goes through the voice buffer (2) of the DSP, which the stand-in left silent. Now played (resampled to 48 kHz; mixed into the
+  music if both run, that case is not tested). Compared with ffmpeg's decode of the same file: correlation over 0.99.
+- The progress bar for AAC / AMR was full at once: the DSP's "milliseconds played" value was missing. See docs/kernel.md.
+- Checked: AMR file and AAC in the Media player (bar, pause, resume, next track), Orcs & Elves II title tune and one effect (weapon change).

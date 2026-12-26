@@ -51,6 +51,9 @@ The window keeps the phone's memory (C: drive, settings flash, clock) in `./stat
 nothing, `--factory-reset` starts over. Headless runs keep nothing unless `--state` is given. About 20 s after the last key the phone
 switches its display off: the window dims and the picture (clock included) stands still until the next key.
 
+Files (midi, mp3, Java games, pictures, themes) get onto the phone without USB: drop them on the window and press Cmd+R (Ctrl+R) to restart
+the phone, or start with `./build/taurus --put song.mid --put game.jar`. They land in the matching Gallery folder or in Apps > Games.
+
 Sound goes to the default output device; `--wav FILE` records it, also in headless runs.
 
 Debugging is driven by `TAURUS_*` environment variables (profiler, ISI/OS message logs, Pearl/I2C logs, ...); they are

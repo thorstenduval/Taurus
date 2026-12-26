@@ -14,6 +14,7 @@
 
 #ifdef TAURUS_SDL
 #include <SDL.h>
+#include <unistd.h>
 #endif
 #include "boot/hle_dsp.h"
 #include "common/log.h"
@@ -42,6 +43,8 @@ void usage() {
                "  --interp: use the interpreter instead of the JIT (same behaviour, about 6x slower; exact PC history for debugging)\n"
                "  --state DIR: keep the phone's memory (files, settings, clock) in DIR; window mode uses ./state by default\n"
                "  --no-state: forget everything on exit; --factory-reset: erase the kept memory first\n"
+               "  --put FILE: copy a file (midi, mp3, jar, picture, theme, ...) into the phone's memory, then start; may be repeated.\n"
+               "      Or drop files on the window: they are added at the next start (Cmd+R / Ctrl+R restarts the phone)\n"
                "  --press NAME@SEC[+HOLD]: press a key (power,softleft,softright,call,end,up,down,left,right,ok,0-9,star,hash; rN = raw matrix position N)\n"
                "      at guest time SEC for HOLD seconds (default 0.3); may be repeated; works with and without a window\n"
                "  --shot FILE@SEC: save the display (PPM) at guest time SEC; may be repeated. --until SEC: headless: stop at guest time SEC\n"
@@ -70,7 +73,7 @@ int main(int argc, char** argv) {
   std::vector<unsigned long> probes, dumps_addr, dumps_len;
   unsigned long break_addr = 0;
   bool have_break = false;
-  std::vector<std::string> hwverbose;
+  std::vector<std::string> hwverbose, puts;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto need = [&](const char* what) -> const char* {
@@ -89,6 +92,7 @@ int main(int argc, char** argv) {
     else if (a == "--interp") interp = true;
     else if (a == "--wav") wav = need("--wav");
     else if (a == "--state") state_dir = need("--state");
+    else if (a == "--put") puts.push_back(need("--put"));
     else if (a == "--no-state") no_state = true;
     else if (a == "--factory-reset") factory_reset = true;
     else if (a == "--run-seconds") run_seconds = std::strtod(need("--run-seconds"), nullptr);
@@ -174,6 +178,16 @@ int main(int argc, char** argv) {
     if (factory_reset) taurus::PhoneState::remove_files(state_dir);
     state = std::make_unique<taurus::PhoneState>(m, state_dir);
     if (!state->load(&err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+    state->import_queued();
+    for (const std::string& f : puts) {
+      std::string msg;
+      const bool ok = state->import_file(f, &msg);
+      std::fprintf(ok ? stdout : stderr, "%s: %s\n", ok ? "added" : "NOT added", msg.c_str());
+    }
+    if (!puts.empty() && !state->flush()) return 1;
+  } else if (!puts.empty()) {
+    std::fprintf(stderr, "--put needs a phone that keeps its memory (a window, or --state DIR)\n");
+    return 2;
   }
   for (const std::string& n : hwverbose)
     for (auto& s : m.stubs())
@@ -334,14 +348,23 @@ int main(int argc, char** argv) {
     const u64 start_cycles = m.now();
     unsigned long long insns_before = m.cpu.instr_count();
     double last_present = -1, last_stats = 0, last_save = 0;
-    bool quit = false, stopped_msg = false;
+    bool quit = false, stopped_msg = false, restart = false;
     const u64 kMinHold = taurus::Raps2::kCpuHz / 8;  // 125 ms of guest time
     std::map<int, u64> held_since, pending_release;
     while (!quit) {
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_QUIT) quit = true;
-        else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
+        else if (ev.type == SDL_DROPFILE) {
+          std::string msg = "this phone forgets everything (--no-state)";
+          const std::string name = std::string(ev.drop.file).substr(std::string(ev.drop.file).rfind('/') + 1);
+          if (state && state->queue_file(ev.drop.file, &msg)) msg = name + " is ready: Cmd+R restarts the phone and adds it";
+          SDL_SetWindowTitle(win, msg.c_str());
+          std::printf("%s\n", msg.c_str());
+          SDL_free(ev.drop.file);
+        } else if (ev.type == SDL_KEYDOWN && ev.key.keysym.scancode == SDL_SCANCODE_R && (ev.key.keysym.mod & (KMOD_GUI | KMOD_CTRL))) {
+          quit = restart = true;
+        } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && !ev.key.repeat) {
           taurus::Key k;
           if (map_key(ev.key.keysym.scancode, &k)) {
             // The guest often runs far slower than real time (busy phases), so a short host tap would last only a few ms of
@@ -413,6 +436,19 @@ int main(int argc, char** argv) {
     taurus::boot::set_audio_sink(record);
     if (audio) SDL_CloseAudioDevice(audio);
     SDL_DestroyTexture(tex); SDL_DestroyRenderer(ren); SDL_DestroyWindow(win); SDL_Quit();
+    if (restart && state && state->flush()) {  // a new process without the one-time options
+      std::vector<char*> args;
+      for (int i = 0; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--put") { ++i; continue; }
+        if (a != "--factory-reset") args.push_back(argv[i]);
+      }
+      args.push_back(nullptr);
+      std::fflush(nullptr);
+      wav_file.reset();
+      execvp(argv[0], args.data());
+      std::perror("restart");
+    }
   } else
 #endif
   {

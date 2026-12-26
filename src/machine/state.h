@@ -19,6 +19,11 @@ class PhoneState {
   bool load(std::string* err);
   // Writes everything changed since the last call. Cheap when nothing changed.
   bool flush();
+  // Copies a file from the host into the folder of the phone it belongs in (by its extension). Only before the phone runs.
+  bool import_file(const std::string& path, std::string* msg);
+  // Files dropped on the window wait in DIR/inbox until the phone starts the next time.
+  bool queue_file(const std::string& path, std::string* err);
+  void import_queued();
   static void remove_files(const std::string& dir);  // back to factory state
 
  private:
