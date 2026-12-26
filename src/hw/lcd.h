@@ -21,6 +21,7 @@ class Lcd {
   void reset_window() { set_window(0, 0, kWidth - 1, kHeight - 1); }
   void push_rgb888(u8 r, u8 g, u8 b);
   void push_rgb565(u16 v);
+  void push_words(const u8* le32, u32 n);  // n little-endian 0x00RRGGBB words; same as n calls of push_rgb888
   void push_rgb666(u32 v) { push_rgb888(static_cast<u8>((v >> 10) & 0xFC), static_cast<u8>((v >> 4) & 0xFC), static_cast<u8>((v << 2) & 0xFC)); }
 
   const u32* pixels() const { return fb_.data(); }  // XRGB8888, row-major, kWidth*kHeight
@@ -51,6 +52,9 @@ class LcdInterface : public UnknownDevice {
   explicit LcdInterface(Lcd& lcd) : UnknownDevice("lcd-20022600"), lcd_(lcd) {}
   u32 read(u32 addr, int size) override;
   void write(u32 addr, u32 val, int size) override;
+  // DMA fast path: true if a word written to `addr` now is just the next pixel of a stream; then pixel_block() may take many at once.
+  bool streaming(u32 addr) const { return (addr & 0xFF) == 0x10 && (ctrl_ & 0x80000000u) && !log_; }
+  void pixel_block(const u8* le32, u32 n) { lcd_.push_words(le32, n); pixel_words_ += n; }
   u64 pixel_words() const { return pixel_words_; }
   bool display_on() const { return display_on_; }
   bool te_on() const { return te_on_; }  // tearing-effect (vsync) output enabled (commands 0x35 / 0x34)

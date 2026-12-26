@@ -1,7 +1,9 @@
 #include "hw/lcd.h"
 
+#include "common/bits.h"
 #include "common/env.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -25,6 +27,23 @@ void Lcd::push_rgb888(u8 r, u8 g, u8 b) {
       cy_ = y0_;
       ++frames_;
       if (on_frame) on_frame();
+    }
+  }
+}
+
+void Lcd::push_words(const u8* src, u32 n) {
+  while (n) {
+    const u32 k = std::min(n, x1_ - cx_ + 1);  // up to the end of the window's current row
+    u32* out = &fb_[cy_ * kWidth + cx_];
+    for (u32 i = 0; i < k; ++i) out[i] = load_le32(src + i * 4) & 0xFFFFFFu;
+    src += k * 4; n -= k; cx_ += k; written_ += k;
+    if (cx_ > x1_) {
+      cx_ = x0_;
+      if (++cy_ > y1_) {
+        cy_ = y0_;
+        ++frames_;
+        if (on_frame) on_frame();
+      }
     }
   }
 }

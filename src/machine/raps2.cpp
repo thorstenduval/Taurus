@@ -246,6 +246,16 @@ void Raps2::dma_start(int ch) {
     }
   }
   for (u32 i = 0; i < count; ++i) {
+    // Frame pushes: everything between the first and the last word goes to the panel a memory page at a time.
+    if (i && unit == 4 && fixed_dst && !(src & 3) && (dst & ~0xFFu) == 0x20022600u && lcd_if.streaming(dst)) {
+      while (i + 1 < count) {
+        const u8* p = bus.host_ptr(src);
+        if (!p) break;
+        const u32 k = std::min(count - 1 - i, (0x1000u - (src & 0xFFF)) / 4);
+        lcd_if.pixel_block(p, k);
+        i += k; src += k * 4;
+      }
+    }
     u32 v = unit == 4 ? bus.read32(src) : unit == 2 ? bus.read16(src) : bus.read8(src);
     u32 da = fixed_dst ? dst : dst + i * unit;
     if (unit == 4) bus.write32(da, v);
